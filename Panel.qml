@@ -6,6 +6,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import qs.Ui as Ui
 import "Model.js" as Model
 
 Panel {
@@ -28,7 +29,6 @@ Panel {
   readonly property string fontFamily: bar && bar.fontFamily ? bar.fontFamily : Style.font.family
   readonly property int clipboardClearSec: Math.max(5, Math.min(120, Number(setting("clipboardClearSec", 20)) || 20))
   readonly property bool closeOnCopy: setting("closeOnCopy", true) !== false
-  readonly property int staleHours: Math.max(1, Math.min(168, Number(setting("staleHours", 24)) || 24))
   property string searchText: ""
   property string selectedId: ""
   property string localRevealId: ""
@@ -45,17 +45,29 @@ Panel {
   property real clockMs: Date.now()
   readonly property var visibleEntries: Model.filterAndOrder(svc ? svc.entries : [], searchText,
     svc ? svc.prefs : {}, recentSnapshot)
+  readonly property bool compact: svc && svc.prefs.density === "compact"
+  readonly property bool paused: !svc || svc.paused
+  readonly property bool rtl: Commons.I18n.rightToLeft
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  function tr(key) { return strings.t(key) }
   readonly property string statusLine: {
-    if (!svc || (svc.refreshing && svc.entries.length === 0)) return "Loading…"
-    if (!svc.ok && svc.error) return Model.errorHint(svc.error)
-    if (visibleEntries.length === 0) return searchText.length ? "No matches" : "No accounts"
-    return visibleEntries.length + (searchText ? " matches" : " accounts")
-      + (setting("demoMode", false) === true ? " · DEMO" : privacy ? " · codes hidden until selected" : "")
+    if (paused) return svc && svc.pauseReason === "manual" ? tr("status.paused") : tr("status.session")
+    if (!svc || (svc.refreshing && svc.entries.length === 0)) return tr("status.loading")
+    if (!svc.ok && svc.error) return strings.t("error." + svc.error.code, tr("status.failed"))
+    if (visibleEntries.length === 0) return searchText.length ? tr("status.noMatches") : tr("status.noAccounts")
+    return strings.tn(searchText ? "status.matches" : "status.accounts", visibleEntries.length).arg(Commons.I18n.formatNumber(visibleEntries.length))
+      + (setting("demoMode", false) === true ? " · " + tr("status.demo") : privacy ? " · " + tr("status.hidden") : "")
+  }
+  readonly property string nextPreview: {
+    if (!compact || !svc || paused || selectedIndex < 0) return ""
+    var entry = visibleEntries[selectedIndex]
+    if (!entry.nextCode || (privacy && (svc.revealOwner !== root || svc.revealId !== entry.id || localRevealId !== entry.id))) return ""
+    return tr("account.next") + "  " + Model.formatCode(entry.nextCode)
   }
   readonly property string freshness: {
-    if (!svc || !svc.vaultMtime || setting("demoMode", false) === true) return ""
-    var age = Math.max(0, clockMs / 1000 - svc.vaultMtime)
-    return age >= staleHours * 3600 ? "Vault unchanged for " + Math.floor(age / 3600) + "h" : ""
+    if (!svc || !svc.lastReadAt) return tr("status.notChecked")
+    var age = Math.max(0, Math.floor((clockMs - Date.parse(svc.lastReadAt)) / 1000))
+    return age < 2 ? tr("status.checkedNow") : tr("status.checkedAgo").arg(Commons.I18n.formatNumber(age))
   }
   Loader {
     id: localService
@@ -83,15 +95,25 @@ Panel {
   }
   Connections {
     target: root.svc
+    function onGenerationChanged() {
+      root.viewGeneration++
+      root.copyingId = ""; root.feedback = ""; root.copiedKey = ""; root.localRevealId = ""
+      feedbackTimer.stop()
+    }
     function onPrefsChanged() {
       if (root.opened && root.recentSnapshot === null && root.svc.prefsLoaded)
         root.recentSnapshot = root.svc.prefs.recent.slice()
+    }
+    function onDiagnosticsFinished(success) {
+      root.feedback = root.tr(success ? "feedback.exported" : "feedback.exportFailed")
+      root.copiedKey = ""
+      feedbackTimer.restart()
     }
     function onCopyFinished(accountId, success, usedNext) {
       if (!root.opened || root.copyGeneration !== root.viewGeneration || root.copyingId !== accountId) return
       root.copyingId = ""
       root.copiedKey = success ? accountId : ""
-      root.feedback = success ? (usedNext ? "Next code copied" : "Code copied") : "Copy failed — retry"
+      root.feedback = success ? (usedNext ? tr("feedback.nextCopied") : tr("feedback.copied")) : tr("feedback.copyFailed")
       feedbackTimer.restart()
     }
   }
@@ -99,6 +121,18 @@ Panel {
     return bar && typeof bar.switchPanelFrom === "function" ? bar.switchPanelFrom(hostWidget || root, direction) : false
   }
   function refresh() { if (svc) svc.refresh() }
+  function cycleSort() {
+    if (!svc) return
+    var modes = ["recommended", "alphabetical", "vault"]
+    svc.editPrefs("sortMode", modes[(modes.indexOf(svc.prefs.sortMode) + 1) % modes.length])
+  }
+  function toggleDensity() { if (svc) svc.editPrefs("density", compact ? "comfortable" : "compact") }
+  function togglePause() {
+    localRevealId = ""; copyingId = ""; feedback = ""; viewGeneration++
+    if (!svc) return
+    if (svc.paused) svc.resumeSensitive()
+    else svc.pauseSensitive("manual")
+  }
   function syncRows() {
     if (!opened) return
     // Update existing identities in place. Replacing the Repeater's array can
@@ -149,7 +183,10 @@ Panel {
     index = Math.max(0, Math.min(visibleEntries.length - 1, index))
     cursorActive = true
     selectedId = visibleEntries[index].id
-    if (privacy && svc) { localRevealId = selectedId; svc.reveal(selectedId, root) }
+    if (privacy && svc) {
+      svc.reveal(selectedId, root)
+      localRevealId = svc.revealOwner === root ? svc.revealId : ""
+    }
     Qt.callLater(revealSelection)
   }
   function moveCursor(delta) { choose(Math.max(0, selectedIndex) + delta) }
@@ -167,8 +204,11 @@ Panel {
   function pinSelected() { if (svc && selectedId) svc.editPrefs("pin", selectedId) }
   function togglePrivacy() { localRevealId = ""; if (svc) svc.editPrefs("privacy", !privacy) }
   function handleKey(event) {
+    // Let an input method commit its preedit before Enter can reveal/copy.
+    if (searchInput.inputMethodComposing || searchInput.preeditText.length) { event.accepted = false; return }
     var ctrl = event.modifiers & Qt.ControlModifier
-    if (ctrl && event.key === Qt.Key_P) { pinSelected(); event.accepted = true }
+    if (ctrl && event.key === Qt.Key_R) { refresh(); event.accepted = true }
+    else if (ctrl && event.key === Qt.Key_P) { pinSelected(); event.accepted = true }
     else if (ctrl && event.key === Qt.Key_H) { togglePrivacy(); event.accepted = true }
     else if (event.key === Qt.Key_Down || (ctrl && event.key === Qt.Key_J)) { moveCursor(1); event.accepted = true }
     else if (event.key === Qt.Key_Up || (ctrl && event.key === Qt.Key_K)) { moveCursor(-1); event.accepted = true }
@@ -181,7 +221,7 @@ Panel {
     } else if (event.key === Qt.Key_Escape) {
       if (searchText) searchText = ""; else close()
       event.accepted = true
-    } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+    } else if (ctrl && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
       switchPanel(event.modifiers & Qt.ShiftModifier ? -1 : 1); event.accepted = true
     }
   }
@@ -205,7 +245,7 @@ Panel {
     function toggle(): void { root.toggle() }
     function refresh(): string { root.refresh(); return "ok" }
     // Safe runtime provenance only: never labels, IDs, codes or helper output.
-    function status(): string { return JSON.stringify({version:"1.1.0", opened:root.opened, privacy:root.privacy, demo:root.setting("demoMode", false) === true}) }
+    function status(): string { return JSON.stringify({version:"1.2.0", opened:root.opened, privacy:root.privacy, demo:root.setting("demoMode", false) === true}) }
   }
   TextMetrics { id: nextCodeMetrics; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall; text: "8888 8888" }
   ListModel { id: displayModel; dynamicRoles: true }
@@ -216,7 +256,7 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: searchInput
-    contentWidth: panel.fittedContentWidth(Style.space(440))
+    contentWidth: panel.fittedContentWidth(Style.space(480))
     contentHeight: panel.fittedContentHeight(header.implicitHeight + status.implicitHeight
       + Math.min(column.implicitHeight, Style.space(340)) + footer.implicitHeight + Style.space(24), Style.space(520))
     Item {
@@ -229,11 +269,24 @@ Panel {
         spacing: Style.space(6)
         RowLayout {
           width: parent.width
-          Text { text:"Proton Authenticator"; color:root.foreground; font.family:root.fontFamily; font.pixelSize:Style.font.body; font.bold:true; Layout.fillWidth:true }
-          Text { text:root.privacy ? "Hidden" : "Visible"; color:root.accent; font.family:root.fontFamily; font.pixelSize:Style.font.caption
-            MouseArea { anchors.fill:parent; anchors.margins:-4; cursorShape:Qt.PointingHandCursor; onClicked:root.togglePrivacy() } }
-          Text { text:"+ Add"; color:root.accent; font.family:root.fontFamily; font.pixelSize:Style.font.caption
-            MouseArea { anchors.fill:parent; anchors.margins:-4; cursorShape:Qt.PointingHandCursor; onClicked:root.openApp() } }
+          spacing: Style.space(4)
+          ProtonAuthIcon { iconSize:Style.space(20); color:root.accent; Layout.rightMargin:Style.space(4) }
+          Text { text:root.tr("panel.title"); color:root.foreground; font.family:root.fontFamily; font.pixelSize:Style.font.body; font.bold:true; Layout.fillWidth:true; elide:Text.ElideRight }
+          Ui.Button {
+            text:root.privacy ? root.tr("action.hidden") : root.tr("action.visible")
+            fontSize:Style.font.caption; focusable:true; foreground:root.accent
+            tooltipText:root.tr("action.privacyTip"); onClicked:root.togglePrivacy()
+            Accessible.role:Accessible.Button; Accessible.name:tooltipText; Accessible.onPressAction:root.togglePrivacy()
+          }
+          Ui.Button {
+            text:"↻"; focusable:true; enabled:!root.paused
+            tooltipText:root.tr("action.refresh"); onClicked:root.refresh()
+            Accessible.role:Accessible.Button; Accessible.name:tooltipText; Accessible.onPressAction:root.refresh()
+          }
+          Ui.Button {
+            text:"+"; focusable:true; tooltipText:root.tr("action.add"); onClicked:root.openApp()
+            Accessible.role:Accessible.Button; Accessible.name:tooltipText; Accessible.onPressAction:root.openApp()
+          }
         }
         Rectangle {
           width:parent.width; height:Style.space(28); radius:Style.space(6)
@@ -243,9 +296,36 @@ Panel {
             id: searchInput
             anchors.fill:parent; anchors.margins:Style.space(5)
             color:root.foreground; font.family:root.fontFamily; font.pixelSize:Style.font.bodySmall
+            Accessible.role:Accessible.EditableText; Accessible.name:root.tr("search.placeholder")
+            maximumLength:512
             clip:true; text:root.searchText; onTextChanged:root.searchText = text
             Keys.onPressed: event => root.handleKey(event)
-            Text { text:"Search accounts…"; visible:!searchInput.text && !searchInput.preeditText; color:root.dim; font:searchInput.font }
+            Text { text:root.tr("search.placeholder"); visible:!searchInput.text && !searchInput.preeditText; color:root.dim; font:searchInput.font }
+          }
+        }
+        RowLayout {
+          width:parent.width; spacing:Style.space(2)
+          Ui.Button {
+            text:root.tr("sort." + (root.svc ? root.svc.prefs.sortMode : "recommended")); fontSize:Style.font.caption; focusable:true
+            tooltipText:root.tr("action.sort"); onClicked:root.cycleSort()
+            Accessible.role:Accessible.Button; Accessible.name:tooltipText + ": " + text; Accessible.onPressAction:root.cycleSort()
+          }
+          Ui.Button {
+            text:"ⓘ"; fontSize:Style.font.caption; focusable:true; tooltipText:root.tr("action.diagnostics")
+            onClicked:if (root.svc) root.svc.exportDiagnostics()
+            Accessible.role:Accessible.Button; Accessible.name:tooltipText; Accessible.onPressAction:if (root.svc) root.svc.exportDiagnostics()
+          }
+          Item { Layout.fillWidth:true }
+          Ui.Button {
+            text:root.tr(root.compact ? "density.compact" : "density.comfortable"); fontSize:Style.font.caption; focusable:true
+            tooltipText:root.tr("action.density"); onClicked:root.toggleDensity()
+            Accessible.role:Accessible.Button; Accessible.name:tooltipText + ": " + text; Accessible.onPressAction:root.toggleDensity()
+          }
+          Ui.Button {
+            text:root.tr(root.paused ? "action.resume" : "action.pause"); fontSize:Style.font.caption; focusable:true
+            enabled:!root.paused || (root.svc && root.svc.sessionState === "unlocked")
+            onClicked:root.togglePause()
+            Accessible.role:Accessible.Button; Accessible.name:text; Accessible.onPressAction:root.togglePause()
           }
         }
       }
@@ -270,7 +350,7 @@ Panel {
         }
         Column {
           id: column
-          width:viewport.width; spacing:Style.space(8)
+          width:viewport.width; spacing:Style.space(root.compact ? 4 : 8)
           Repeater {
             id: cards
             model:displayModel
@@ -282,29 +362,41 @@ Panel {
               readonly property var shown: hidden ? {code:null, nextCode:null, period:null, remaining:null} : modelData
               readonly property var remaining: shown.code ? Model.liveRemaining(shown, root.svc ? root.svc.now : 0, Math.floor(root.clockMs / 1000)) : null
               width:column.width
-              height:Math.max(Style.space(64), cardContent.implicitHeight + Style.space(8) * 2)
+              height:Math.max(Style.space(root.compact ? 54 : 80), cardContent.implicitHeight + Style.space(8) * 2)
               radius:Style.space(8)
               color: root.copiedKey === modelData.id ? Qt.rgba(root.accent.r,root.accent.g,root.accent.b,0.18)
                 : root.cursorActive && root.selectedId === modelData.id ? Qt.rgba(root.foreground.r,root.foreground.g,root.foreground.b,0.10)
                 : Qt.rgba(root.foreground.r,root.foreground.g,root.foreground.b,0.04)
-              border.width:1; border.color:Qt.rgba(root.foreground.r,root.foreground.g,root.foreground.b,0.1)
+              border.width:1; border.color:root.cursorActive && root.selectedId === modelData.id ? root.accent : Qt.rgba(root.foreground.r,root.foreground.g,root.foreground.b,0.1)
+              Accessible.role:Accessible.Button
+              Accessible.name:Model.boundedLabel(modelData.issuer) + ", " + Model.boundedLabel(modelData.account)
+              Accessible.description:root.tr(!shown.code ? "action.reveal" : "action.copy")
+              Accessible.onPressAction:root.copyEntry(modelData)
               RowLayout {
                 id: cardContent
                 anchors.fill:parent; anchors.margins:Style.space(8); spacing:Style.space(8)
                 Column {
-                  Layout.fillWidth:true; spacing:2
-                  Text { width:parent.width; text:Model.issuerGlyph(modelData.issuer) + "  " + String(modelData.issuer || "Account")
+                  Layout.fillWidth:true; Layout.minimumWidth:0; spacing:Style.space(2)
+                  Text { width:parent.width; text:Model.issuerGlyph(modelData.issuer) + "  " + String(modelData.issuer || root.tr("account.unnamed"))
                       + (root.svc && root.svc.prefs.pinned.indexOf(modelData.id) >= 0 ? " ★" : "")
                     textFormat:Text.PlainText; color:root.foreground; font.family:root.fontFamily; font.pixelSize:Style.font.body; font.bold:true; elide:Text.ElideRight }
                   Text { width:parent.width; text:String(modelData.account || ""); textFormat:Text.PlainText
                     color:root.dim; font.family:root.fontFamily; font.pixelSize:Style.font.caption; elide:Text.ElideRight; visible:text.length > 0 }
-                  Text { text:modelData.kind === "unsupported" ? "Unsupported account" : !shown.code ? "••• •••" : Model.formatCode(shown.code)
+                  Text { visible:!root.compact
+                    text:modelData.kind === "unsupported" ? root.tr("account.unsupported") : !shown.code ? "••• •••" : Model.formatCode(shown.code)
                     textFormat:Text.PlainText; color:remaining !== null && remaining <= 5 ? root.urgent : root.foreground
-                    font.family:root.fontFamily; font.pixelSize:Style.font.subtitle; font.bold:true }
+                    font.family:root.fontFamily; font.pixelSize:Style.font.subtitle; font.bold:true; LayoutMirroring.enabled:false; horizontalAlignment:Text.AlignLeft; Accessible.ignored:true }
                 }
                 Column {
                   Layout.preferredWidth:Math.ceil(nextCodeMetrics.width); Layout.minimumWidth:Layout.preferredWidth
-                  Layout.alignment:Qt.AlignVCenter; spacing:2
+                  Layout.alignment:Qt.AlignVCenter; spacing:Style.space(2)
+                  Text {
+                    visible:root.compact
+                    anchors.horizontalCenter:parent.horizontalCenter
+                    text:shown.code ? Model.formatCode(shown.code) : "••• •••"
+                    textFormat:Text.PlainText; color:root.foreground; font.family:root.fontFamily; font.pixelSize:Style.font.bodySmall; font.bold:true
+                    LayoutMirroring.enabled:false; horizontalAlignment:Text.AlignLeft; Accessible.ignored:true
+                  }
                   Item {
                     width:Style.space(20); height:Style.space(20); anchors.horizontalCenter:parent.horizontalCenter
                     Canvas {
@@ -320,13 +412,13 @@ Panel {
                         ctx.strokeStyle = root.accent
                         ctx.beginPath(); ctx.arc(width/2,height/2,r,-Math.PI/2,-Math.PI/2+Math.PI*2*ratio); ctx.stroke()
                       }
-                      Text { anchors.centerIn:parent; text:remaining === null ? "–" : String(remaining); textFormat:Text.PlainText
+                      Text { anchors.centerIn:parent; text:remaining === null ? "–" : Commons.I18n.formatNumber(remaining); textFormat:Text.PlainText
                         color:root.foreground; font.family:root.fontFamily; font.pixelSize:Style.font.caption }
                     }
                   }
-                  Text { anchors.horizontalCenter:parent.horizontalCenter; text:"Next"; color:root.dim; font.family:root.fontFamily; font.pixelSize:Style.font.caption }
-                  Text { anchors.horizontalCenter:parent.horizontalCenter; text:shown.nextCode ? Model.formatCode(shown.nextCode) : "••• •••"
-                    textFormat:Text.PlainText; color:root.dim; font.family:root.fontFamily; font.pixelSize:Style.font.bodySmall }
+                  Text { anchors.horizontalCenter:parent.horizontalCenter; visible:!root.compact; opacity:!!shown.code && (root.selectedId === modelData.id || remaining <= 5) ? 1 : 0; textFormat:Text.PlainText; text:root.tr("account.next"); color:root.dim; font.family:root.fontFamily; font.pixelSize:Style.font.caption }
+                  Text { anchors.horizontalCenter:parent.horizontalCenter; visible:!root.compact; opacity:!!shown.code && (root.selectedId === modelData.id || remaining <= 5) ? 1 : 0; text:shown.nextCode ? Model.formatCode(shown.nextCode) : "••• •••"
+                    textFormat:Text.PlainText; color:root.dim; font.family:root.fontFamily; font.pixelSize:Style.font.bodySmall; LayoutMirroring.enabled:false; horizontalAlignment:Text.AlignLeft; Accessible.ignored:true }
                 }
               }
               MouseArea {
@@ -343,8 +435,9 @@ Panel {
       }
       Text {
         id: footer
+        Accessible.ignored:root.nextPreview.length > 0
         anchors.bottom:parent.bottom; width:parent.width
-        text:root.feedback || (root.svc ? root.svc.prefsError : "") || root.freshness || "Enter copy/reveal · Ctrl+P pin · Ctrl+H hide · Add opens Proton"
+        text:(root.feedback || (root.svc && root.svc.prefsError ? root.tr(root.svc.prefsError) : "") || root.freshness) + "\n" + (root.nextPreview || root.tr("footer.keys"))
         textFormat:Text.PlainText; color:root.dim; font.family:root.fontFamily; font.pixelSize:Style.font.caption; wrapMode:Text.WordWrap
         MouseArea { anchors.fill:parent; enabled:root.svc && !!root.svc.prefsError; cursorShape:Qt.PointingHandCursor; onClicked:root.svc.retryPrefs() }
       }

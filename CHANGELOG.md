@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-29
+
+- Fix stale account lists after WAL-only additions, edits and deletions. Add metadata probes, bounded coalescing, a full-read fallback and visible Refresh/Ctrl+R.
+- Fix supplementary Unicode labels crossing the Python/QML boundary; retain all response/parser limits.
+- Remember Visible/Hidden across normal close/reopen while retaining private resume after lock, suspend, observer failure or Pause.
+- Add 30-second reveals, Pause & hide, fail-closed public session-lock polling and fresh private resume. Cancel stale copy acknowledgments as well as list replies.
+- Add native density/sort controls, stable compact rows, selected next-code preview, local check time, translations/RTL plumbing and accessible control names without OTP announcements.
+- Add explicit safe diagnostics export, synthetic WAL-to-QML integration tests and isolated stable/advisory preview CI.
+- Require Omarchy 4.5 public APIs. Keep the Python helper and existing clipboard-owner expiry; defer Rust migration.
+
+Marketplace verification is separate from this release and applies to an exact commit.
+
 ## [1.1.0] - 2026-10-23
 
 ### Fixed

@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Manifest entry point (kind "bar-widget"). Draws the bar icon, loads
@@ -17,7 +18,7 @@ BarWidget {
     ? panelLoader.item.popoutSwitchClosing === true
     : false
 
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property bool healthy: panelLoader.item ? panelLoader.item.healthy === true : false
 

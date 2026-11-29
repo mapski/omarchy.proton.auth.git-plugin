@@ -6,8 +6,7 @@ Marketplace verification is not a security audit or certification.
 
 ## Supported version
 
-The current supported release is **1.1.0**. Security fixes target the current
-published release. Keep the official app and system runtime dependencies
+Security fixes target **1.2.0**, the current stable release. Keep the official app and system runtime dependencies
 updated as well.
 
 ## Reporting
@@ -49,10 +48,31 @@ It cannot revoke copies made by clipboard managers or destination applications.
 The sensitive hint is advisory, and wl-copy’s internal storage is outside this
 plugin’s control. Successful startup is not proof of end-to-end paste delivery.
 
-Preferences contain account IDs, privacy mode, pins and recents, not labels or
+Preferences contain account IDs, privacy mode, density, sort order, pins and recents, not labels or
 codes. IDs can still reveal usage patterns to a process that can read your user
 files or process arguments. State uses private permissions and atomic writes;
 read/save errors remain visible and can be retried.
+
+Reveals expire after 30 seconds without renewal from background refresh.
+Pause and last-owner close cancel sensitive requests and invalidate late replies.
+Public lock IPC polling runs every second while the service is loaded, including
+when the panel is closed; unknown state fails closed. Normal close/reopen retains
+the saved Visible/Hidden choice without restoring cached account details.
+This does not guarantee instantaneous concealment on lock or while the shell is
+suspended. Resume begins with a fresh private read; detached clipboard owners
+retain their original TTL. No global clipboard clear is introduced.
+
+Revision probes hash bounded DB/WAL metadata only and do not access keys/items.
+A full read racing a source change retries once, then fails with a typed error.
+Multiple matching vaults fail closed rather than choosing a profile heuristically.
+Unicode labels are bounded by scalars; malformed surrogate values are replaced
+in helper labels and rejected at the QML response boundary. Authentication,
+schema, whole-response and row-count limits are unchanged.
+
+Diagnostics export is opt-in, local, allowlisted and atomic with private file
+permissions. It contains only versions, capabilities, typed states/error codes
+and check time; no account data, paths, counts, keys or clipboard contents.
+Tests must use synthetic fixtures and isolated keyring/clipboard boundaries.
 
 ## Review expectations
 

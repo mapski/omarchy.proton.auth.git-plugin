@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Shapes
 import qs.Commons
+import qs.Commons as Commons
 
 // Monochrome bar glyph (open ring + keyhole), drawn natively with
 // QtQuick.Shapes the same way Omarchy's built-in Dropbox/Tailscale marks are:
@@ -12,7 +13,7 @@ Item {
   id: root
 
   property real iconSize: Style.font.icon
-  property color color: Color.foreground
+  property color color: Commons.Color.foreground
   property real iconOpacity: 1.0
 
   width: iconSize

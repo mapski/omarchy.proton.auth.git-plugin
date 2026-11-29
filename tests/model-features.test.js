@@ -39,7 +39,7 @@ test('reply parser strips unknown fields and supports hidden, Steam and unsuppor
   const steam = { ...entry('steam'), code: 'BCDF2', nextCode: 'GHJK3', digits: 5, kind: 'steam' };
   const unsupported = { ...hidden, id: 'unsupported', kind: 'unsupported', error: { code: 'UNSUPPORTED_ENTRY', message: 'Unsupported type' } };
   const result = M.parseList(reply([{ ...entry('shown'), secret: 'seed', uri: 'otpauth://seed' }, hidden, steam, unsupported], {
-    secret: 'seed', prefs: { privacy: false, pinned: ['shown'], recent: ['steam'], secret: 'seed' },
+    secret: 'seed', prefs: { density: 'comfortable', sortMode: 'recommended', privacy: false, pinned: ['shown'], recent: ['steam'], secret: 'seed' },
     vaultMtime: 123, copy: { usedNext: true, code: 'secret' }, demo: true
   }));
   assert.equal(result.ok, true);
@@ -49,16 +49,16 @@ test('reply parser strips unknown fields and supports hidden, Steam and unsuppor
   assert.equal(result.entries[3].kind, 'unsupported');
   assert.equal(JSON.stringify(result).includes('seed'), false);
   assert.deepEqual(result.copy, { usedNext: true });
-  assert.deepEqual(result.prefs, { privacy: false, pinned: ['shown'], recent: ['steam'] });
+  assert.deepEqual(result.prefs, { density: 'comfortable', sortMode: 'recommended', privacy: false, pinned: ['shown'], recent: ['steam'] });
   assert.equal(result.now, 1000);
   assert.equal(result.vaultMtime, 123);
 });
 
 test('preferences default to privacy and discard invalid, duplicate or excessive IDs', () => {
   assert.equal(typeof M.normalizePrefs, 'function');
-  assert.deepEqual(M.normalizePrefs(null), { privacy: true, pinned: [], recent: [] });
+  assert.deepEqual(M.normalizePrefs(null), { density: 'comfortable', sortMode: 'recommended', privacy: true, pinned: [], recent: [] });
   assert.deepEqual(M.normalizePrefs({ privacy: 'false', pinned: ['a', 'a', null, {}, '', '-option', '../a', 'has space', 'a:b_1.2'], recent: ['b', 'a', 'b'] }),
-    { privacy: true, pinned: ['a', 'a:b_1.2'], recent: ['b', 'a'] });
+    { density: 'comfortable', sortMode: 'recommended', privacy: true, pinned: ['a', 'a:b_1.2'], recent: ['b', 'a'] });
   const large = Array.from({ length: 110 }, (_, i) => 'id-' + i);
   assert.equal(M.normalizePrefs({ pinned: large, recent: large }).pinned.length, 100);
   assert.deepEqual(M.normalizePrefs({ recent: large }).recent, ['id-0', 'id-1', 'id-2', 'id-3', 'id-4']);
@@ -66,7 +66,7 @@ test('preferences default to privacy and discard invalid, duplicate or excessive
 
 test('preference operations toggle pins, remember most recent IDs and never mutate input', () => {
   assert.equal(typeof M.updatePrefs, 'function');
-  const original = { privacy: true, pinned: ['a'], recent: ['a', 'b', 'c', 'd', 'e'] };
+  const original = { density: 'comfortable', sortMode: 'recommended', privacy: true, pinned: ['a'], recent: ['a', 'b', 'c', 'd', 'e'] };
   assert.deepEqual(M.updatePrefs(original, 'pin', 'a'), { ...original, pinned: [] });
   assert.deepEqual(M.updatePrefs(original, 'pin', 'b').pinned, ['a', 'b']);
   assert.deepEqual(M.updatePrefs(original, 'recent', 'd').recent, ['d', 'a', 'b', 'c', 'e']);
@@ -175,4 +175,18 @@ test('legacy formatting supports numeric codes without invoking objects', () => 
   assert.equal(legacy.formatCode(hostile), '');
   assert.equal(legacy.remainingFraction(hostile, 30), 0);
   assert.equal(legacy.remainingFraction(15, hostile), 0.5);
+});
+
+test('density and sort preferences migrate safely and reject unknown enum values',()=>{
+ const old=M.normalizePrefs({privacy:false,pinned:['B'],recent:['A']});
+ assert.equal(old.density,'comfortable');assert.equal(old.sortMode,'recommended');
+ assert.equal(M.updatePrefs(old,'density','compact').density,'compact');
+ assert.equal(M.updatePrefs(old,'sortMode','vault').sortMode,'vault');
+ assert.equal(M.updatePrefs(old,'sortMode','execute').sortMode,'recommended');
+});
+test('explicit alphabetical and vault sort ignore recents but retain pins',()=>{
+ const entries=[{id:'A',issuer:'Zulu',account:'z',order:8},{id:'B',issuer:'Alpha',account:'a',order:1},{id:'C',issuer:'Beta',account:'b',order:4}];
+ assert.deepEqual(M.filterAndOrder(entries,'',{sortMode:'alphabetical',recent:['A']},[]).map(x=>x.id),['B','C','A']);
+ assert.deepEqual(M.filterAndOrder(entries,'',{sortMode:'vault'},[]).map(x=>x.id),['A','C','B']);
+ assert.deepEqual(M.filterAndOrder(entries,'',{sortMode:'vault',pinned:['B']},[]).map(x=>x.id),['B','A','C']);
 });

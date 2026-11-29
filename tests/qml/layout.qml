@@ -1,5 +1,7 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
+import qs.Commons as Commons
 import qs.Commons
 import QtTest
 import "../../" as Plugin
@@ -7,20 +9,43 @@ import "../../" as Plugin
 // Run by layout.test.js against the installed Omarchy components, using only
 // demo data. No vault reads, clipboard writes or desktop settings changes.
 ShellRoot {
+  QtObject {
+    id: fixtureBar
+    property string position: Quickshell.env("PROTONAUTH_LAYOUT_EDGE") || "top"
+    property color foreground: Commons.Color.foreground
+    property color barForeground: foreground
+    property string fontFamily: Style.font.family
+    property int barSize: Style.space(28)
+    property var shell: null
+    property var activePopout: null
+    function requestPopout(key) { activePopout = key }
+    function releasePopout(key) { if (activePopout === key) activePopout = null }
+  }
   Plugin.Panel {
     id: plugin
+    bar: fixtureBar
     settings: ({demoMode: true})
     Component.onCompleted: open()
+    onOpenedChanged: if (!opened && phase > 0 && !intentionalClose) {
+      console.log("LAYOUT_EXTERNAL_DISMISSAL phase=" + phase)
+      failures.push("panel dismissed before intentional close")
+    }
   }
 
+  property bool intentionalClose: false
+  property real crowdedHeight: 0
   property int phase: 0
   property var failures: []
   property var demo: []
   property real savedScroll: 0
-  property int listCount: Math.max(6, Math.min(64, parseInt(Quickshell.env("PROTONAUTH_LAYOUT_COUNT") || "16", 10)))
+  property int listCount: Math.max(1, Math.min(1000, parseInt(Quickshell.env("PROTONAUTH_LAYOUT_COUNT") || "16", 10)))
   property int rollovers: 0
+  property real ltrCodeColumnX: 0
+  property int expandedCount: Math.min(1000, listCount + 5)
   property int inputPhase: 0
   property int startupChecks: 0
+  property int localeChecks: 0
+  FileView { id: fixtureLanguage; path: Quickshell.env("OMARCHY_LANGUAGE_FILE"); blockLoading:true }
   TestCase { id: inputProbe; when: false; name: "PluginInput" }
 
   function descendants(object) {
@@ -45,6 +70,9 @@ ShellRoot {
     running: true
     repeat: true
     onTriggered: {
+      if (!plugin.opened && !intentionalClose && phase > 0) {
+        console.log("LAYOUT_FAIL " + JSON.stringify(failures)); Qt.quit(); return
+      }
       var objects = descendants(plugin)
       var service = objects.find(o => o.helperPath !== undefined)
       var popup = objects.find(o => o.fittedContentHeight !== undefined)
@@ -79,7 +107,45 @@ ShellRoot {
           inputProbe.keyClick(Qt.Key_H, Qt.ControlModifier)
           inputPhase++
           return
+        } else if (inputPhase === 2) {
+          var search = objects.find(o => o.preeditText !== undefined && o.cursorPosition !== undefined)
+          search.insert(0, "🔑é")
+          check(plugin.searchText === "🔑é", "Unicode editor commit preserves supplementary characters")
+          inputProbe.keyClick(Qt.Key_Escape)
+          inputProbe.keyClick(Qt.Key_R, Qt.ControlModifier)
+          check(service.current && service.current.kind === "codes" || service.pending.some(p => p.kind === "codes"), "Ctrl+R requests a fresh read")
+          var original = service.prefs.sortMode
+          plugin.cycleSort()
+          check(service.prefs.sortMode !== original, "sort control changes preferences")
+          service.editPrefs("sortMode", "recommended")
+          plugin.toggleDensity()
+          check(service.prefs.density === "compact", "density control changes preferences")
+          plugin.toggleDensity()
+          plugin.togglePause()
+          check(service.paused && service.entries.length === 0, "Pause clears all account details")
+          plugin.togglePause()
+          check(!service.paused && service.privacy, "Resume starts private")
+          inputPhase++
+          return
+        } else if (inputPhase === 3) {
+          // Exercise the real Connections signal without writing the clipboard.
+          plugin.copyingId = "demo-cancelled"
+          plugin.feedback = "fixture feedback"
+          plugin.copiedKey = "demo-cancelled"
+          service.applySessionState("locked")
+          check(plugin.copyingId === "" && plugin.feedback === "" && plugin.copiedKey === "",
+                "automatic lock clears panel copy/feedback state")
+          service.applySessionState("unlocked")
+          plugin.copyingId = "demo-expired"
+          service.revealUntil = 1
+          service.tick()
+          check(plugin.copyingId === "" && service.revealId === "", "reveal expiry clears panel copy state")
+          service.refresh()
+          inputPhase++
+          return
         }
+        if (Quickshell.env("PROTONAUTH_LAYOUT_FONT")) Style.fontBaseSize = Number(Quickshell.env("PROTONAUTH_LAYOUT_FONT"))
+        service.prefs = Object.assign({}, service.prefs, {density:Quickshell.env("PROTONAUTH_LAYOUT_DENSITY") || "comfortable"})
         demo = service.entries.slice()
         // Fixture rows below are test-owned. Keep navigation from starting a
         // real demo reload that would replace sixteen fixtures with six rows.
@@ -95,9 +161,9 @@ ShellRoot {
         objects.filter(o => o.repeat === true && o.interval === 1000).forEach(o => o.stop())
       } else if (phase === 1) {
         check(cards.length === listCount, "all requested demo cards rendered")
-        check(viewport && viewport.clip && viewport.contentHeight > viewport.height,
+        check(viewport && viewport.clip && (listCount < 6 || viewport.contentHeight > viewport.height),
               "long account list must scroll inside a clipped viewport")
-        check(objects.some(o => o.policy !== undefined && o.active === true),
+        check(listCount < 6 || objects.some(o => o.policy !== undefined && o.active === true),
               "long account list has a visibly active scrollbar")
         for (var card of cards) {
           var row = card.children[0]
@@ -112,7 +178,11 @@ ShellRoot {
         })
         check(Math.max.apply(null, centers) - Math.min.apply(null, centers) <= 1,
               "Next codes and countdowns must align across mixed code lengths")
+        check(popup.barPos === fixtureBar.position, "requested bar edge is used")
+        check(popup.contentWidth > 0 && popup.contentWidth < popup.width && popup.contentHeight < popup.height, "panel fits the scaled output")
         check(popup.contentHeight <= Style.space(520), "popup respects screen/height cap")
+        ltrCodeColumnX = cards[0].children[0].children[1].x
+        crowdedHeight = popup.contentHeight
         var preview = Quickshell.env("PROTONAUTH_LAYOUT_PREVIEW")
         if (preview) {
           var surface = objects.find(o => o.contentTopInset !== undefined && o.width === popup.contentWidth)
@@ -130,7 +200,7 @@ ShellRoot {
                 "keyboard selection must scroll the last card into view")
         }
         savedScroll = viewport ? viewport.contentY : 0
-        check(savedScroll > 0, "test actually scrolled away from the top")
+        check(listCount < 6 || savedScroll > 0, "test actually scrolled away from the top")
         // Also exercise manual scrolling with an unrelated selection: refresh
         // must not helpfully reveal the first row and undo the user's scroll.
         plugin.cursorActive = false
@@ -146,24 +216,46 @@ ShellRoot {
           return
         }
         var extra = service.entries.slice()
-        for (var j = listCount; j < listCount + 5; j++) extra.push(Object.assign({}, extra[j % listCount], {id: "demo-" + j}))
+        for (var j = listCount; j < expandedCount; j++) extra.push(Object.assign({}, extra[j % listCount], {id: "demo-" + j}))
         service.entries = extra
       } else if (phase === 4) {
-        check(cards.length === listCount + 5, "adding five accounts renders every card")
+        check(cards.length === expandedCount, "adding five accounts renders every card")
         check(viewport && Math.abs(viewport.contentY - savedScroll) < 2,
               "adding accounts preserves the scrolled viewport")
         check(popup.contentHeight <= Style.space(520) && viewport.clip,
               "adding five accounts keeps the capped frame and scrolling")
-        plugin.searchText = "no-demo-account-matches-this"
+        // These singleton writes affect only this fixture process.
+        Commons.Color.accent = "#e6a346"
+        Commons.Color.foreground = "#eff1f5"
+        Style.reduceMotion = true
+        check(Style.duration(200) === 0, "reduced-motion token disables native motion")
+        service.prefs = Object.assign({}, service.prefs, {privacy:false})
+        service.forcePrivate = false
+        fixtureLanguage.setText("ar\n")
       } else if (phase === 5) {
+        // FileView writes and the host's catalog reload are asynchronous.
+        // A crowded scene can delay both beyond a single timer interval.
+        if ((!Commons.I18n.rightToLeft || cards[0].children[0].children[1].x >= ltrCodeColumnX) && localeChecks++ < 8) {
+          console.log("LAYOUT_LOCALE_PENDING", Commons.I18n.language, cards[0].children[0].children[1].x, ltrCodeColumnX)
+          return
+        }
+        check(Commons.I18n.rightToLeft && plugin.rtl, "live locale change applies RTL")
+        check(String(plugin.accent) === "#e6a346", "live theme palette reaches panel")
+        check(cards.length === expandedCount, "RTL keeps visible account rows")
+        check(cards[0].children[0].children[1].x < ltrCodeColumnX, "RTL mirrors account and countdown geometry")
+        var codes = descendants(cards[0]).filter(o => o.text !== undefined && o.text === "112 233")
+        check(codes.length > 0 && codes.every(o => o.horizontalAlignment === Text.AlignLeft && o.textFormat === Text.PlainText), "RTL preserves ASCII OTP order and plain rendering")
+        plugin.searchText = "no-demo-account-matches-this"
+      } else if (phase === 6) {
         check(cards.length === 0, "search filters the cards")
-        check(popup.contentHeight < Style.space(200), "border shrinks for no matches")
+        check(popup.contentHeight < crowdedHeight, "border shrinks for no matches")
         if (viewport) check(viewport.contentY === 0, "search resets scroll position")
         // Start a real demo helper request, then close before its exit signal.
         if (service.owners !== undefined) service.owners = [plugin]
         service.refresh()
+        intentionalClose = true
         plugin.close()
-      } else if (phase === 6) {
+      } else if (phase === 7) {
         check(service && service.entries.length === 0, "closed panel rejects in-flight code reply")
         check(service && service._out === "", "closed panel clears transient helper output")
         console.log((failures.length ? "LAYOUT_FAIL " : "LAYOUT_PASS ") + JSON.stringify(failures))

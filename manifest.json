@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.mapski.proton-authenticator",
   "name": "Proton Authenticator",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "MP",
   "license": "MIT",
-  "description": "Private-by-default Proton Authenticator codes in the Omarchy bar: fuzzy search, pins, current/next previews and sensitive copying. Local vault access, no native build or runtime network requests.",
+  "description": "Local Proton Authenticator codes with WAL-aware refresh, Unicode labels, timed reveals, native density and sort controls, and sensitive copying. No native build or runtime network requests.",
   "kinds": [
     "service",
     "bar-widget"
@@ -31,8 +31,7 @@
     "defaults": {
       "clipboardClearSec": 20,
       "demoMode": false,
-      "closeOnCopy": true,
-      "staleHours": 24
+      "closeOnCopy": true
     },
     "schema": [
       {
@@ -55,15 +54,6 @@
         "type": "boolean",
         "label": "Close after copying",
         "defaultValue": true
-      },
-      {
-        "key": "staleHours",
-        "type": "integer",
-        "label": "Warn after vault unchanged (hours)",
-        "min": 1,
-        "max": 168,
-        "step": 1,
-        "defaultValue": 24
       }
     ]
   }

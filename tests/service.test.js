@@ -6,11 +6,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname,'../Service.qml'),'utf8');
 const modelSource = fs.readFileSync(path.join(__dirname,'../Model.js'),'utf8').replace('.pragma library','');
-const Model = new Function(modelSource + '; return {parseList,hiddenEntries,normalizePrefs,updatePrefs};')();
+const Model = new Function(modelSource + '; return {parseList,hiddenEntries,normalizePrefs,updatePrefs,findIndexById};')();
 function service() {
-  const root = {settings:{},demoMode:false,helperPath:'/fixture/bin/protonauth-list',ok:false,entries:[],error:null,updatedAt:'',now:0,vaultMtime:0,refreshing:false,prefs:Model.normalizePrefs({}),prefsLoaded:true,prefsError:'',revealId:'',revealOwner:null,prefsRevision:0,prefsEpoch:0,owners:[{}],generation:0,requestSerial:0,pending:[],current:null,_out:'',_timedOut:false,_oversized:false,_started:true,copyEvents:[]};
+  const root = {settings:{},demoMode:false,helperPath:'/fixture/bin/protonauth-list',ok:false,entries:[],error:null,updatedAt:'',now:0,vaultMtime:0,sourceRevision:'',lastReadAt:'',lastReadMs:0,refreshDueAt:0,refreshState:'idle',refreshing:false,prefs:Model.normalizePrefs({}),prefsLoaded:true,forcePrivate:false,sessionState:'unlocked',paused:false,pauseReason:'',revealUntil:0,lastTickMs:Date.now(),prefsError:'',revealId:'',revealOwner:null,prefsRevision:0,prefsEpoch:0,owners:[{}],generation:0,requestSerial:0,pending:[],current:null,_out:'',_timedOut:false,_oversized:false,_started:true,copyEvents:[]};
   const process = {running:false,command:[],stdinEnabled:false};
-  Object.defineProperty(root,'privacy',{get:()=>!root.prefsLoaded || root.prefs.privacy !== false});
+  Object.defineProperty(root,'privacy',{get:()=>root.forcePrivate || !root.prefsLoaded || root.prefs.privacy !== false});
   const deferred = [];
   const Qt = {callLater:fn=>deferred.push(fn)};
   root.copyFinished = (...args)=>root.copyEvents.push(args);
@@ -56,7 +56,7 @@ test('failed initial preferences keep privacy on and offer a retry',()=>{
 });
 test('failed preference persistence retains newer state and retries that state',()=>{
   const {root,process}=service();root.prefs={privacy:true,pinned:['A'],recent:[]};reply(root,'prefs-set');root._out=JSON.stringify({ok:false,entries:[],error:{code:'PREFS_FAILED'}});root.finish();
-  assert.match(root.prefsError,/not saved/);process.running=false;root.retryPrefs();assert.deepEqual(JSON.parse(root.current.input).pinned,['A']);
+  assert.match(root.prefsError,/saveFailed/);process.running=false;root.retryPrefs();assert.deepEqual(JSON.parse(root.current.input).pinned,['A']);
 });
 test('keyring locking invalidates pending codes and hides already displayed codes',()=>{
   const {root}=service();root.entries=[row];reply(root,'check');root._out=JSON.stringify({ok:false,entries:[],error:{code:'KEYRING_LOCKED'}});root.finish();
@@ -69,7 +69,7 @@ test('closing the panel cannot suppress a current privacy-save failure',()=>{
   root._started=true;root._out=JSON.stringify({ok:false,entries:[],error:{code:'PREFS_WRITE_FAILED'}});
   root.finish();
   assert.equal(root.prefs.privacy,true);
-  assert.match(root.prefsError,/not saved/);
+  assert.match(root.prefsError,/saveFailed/);
 });
 test('real/demo switch rejects old preference successes and failures',()=>{
   for(const kind of ['prefs-get','prefs-set']) for(const succeeds of [true,false]) {
@@ -79,4 +79,96 @@ test('real/demo switch rejects old preference successes and failures',()=>{
       : {ok:false,entries:[],error:{code:'PREFS_WRITE_FAILED'}});
     root.finish();assert.equal(root.prefs.privacy,true);assert.deepEqual(root.prefs.pinned,[]);assert.equal(root.prefsError,'');
   }
+});
+
+test('WAL revision change schedules a coalesced read even with hidden codes and unchanged mtime',()=>{
+  const {root}=service(); root.sourceRevision='a'.repeat(64); root.entries=[{...row,code:null,nextCode:null,kind:null,period:null,digits:null,remaining:null}];
+  reply(root,'probe'); root._out=JSON.stringify({ok:true,entries:[],sourceRevision:'b'.repeat(64),vaultMtime:1,error:null});root.finish();
+  assert.ok(root.refreshDueAt > 0);
+  root.refreshDueAt=1;root.runScheduledRefresh();
+  assert.ok(root.pending.some(p=>p.kind==='codes') || root.current?.kind==='codes');
+});
+test('background probes and code reads never build an unbounded queue',()=>{
+  const {root}=service();root.refresh();
+  for(let n=0;n<50;n++){root.probe();root.refresh();}
+  assert.equal(root.pending.filter(p=>p.kind==='probe').length,1);
+  assert.equal(root.pending.filter(p=>p.kind==='codes').length,1);
+  root.copy(row.id,20);assert.equal(root.pending[0].kind,'copy');
+});
+test('fallback refresh is scheduled at 15 seconds, including a fully hidden list',()=>{
+  const {root}=service();root.lastReadMs=Date.now()-15001;root.poll();
+  assert.ok(root.current?.kind==='codes' || root.pending.some(p=>p.kind==='codes'));
+  root.owners=[];root.pending=[];root.current=null;root.poll();
+  assert.equal(root.pending.length,0);
+});
+
+test('pause cancels sensitive work and rejects late copy acknowledgments',()=>{
+ const {root,process}=service();root.entries=[row];root.revealId=row.id;reply(root,'copy');process.running=true;
+ root.pending=[{kind:'codes'},{kind:'copy'},{kind:'prefs-set'}];root.pauseSensitive('manual');
+ assert.deepEqual(root.entries,[]);assert.equal(root.revealId,'');assert.equal(process.running,false);
+ assert.deepEqual(root.pending.map(p=>p.kind),['prefs-set']);
+ root._out=JSON.stringify({ok:true,entries:[],copy:{id:row.id},error:null});root.finish();
+ assert.equal(root.copyEvents.length,0);assert.equal(root.refreshState,'paused');
+});
+test('unknown or locked session prevents code/copy dispatch; resume starts private',()=>{
+ const {root}=service();root.applySessionState('unknown');root.refresh();root.copy(row.id,20);
+ assert.equal(root.current,null);assert.equal(root.pending.length,0);
+ root.prefs.privacy=false;root.applySessionState('unlocked');
+ assert.equal(root.current.kind,'codes');assert.ok(root.current.args.includes('--private'));assert.equal(root.revealId,'');
+ root.applySessionState('locked');assert.deepEqual(root.entries,[]);
+});
+test('manual pause persists across lock polls until explicit resume',()=>{
+ const {root}=service();root.pauseSensitive('manual');root.applySessionState('unlocked');root.poll();
+ assert.equal(root.current,null);root.resumeSensitive();assert.equal(root.current.kind,'codes');
+});
+test('refresh never extends a deliberate reveal deadline; timeout clears pending secrets',()=>{
+ const {root}=service();root.reveal(row.id,root.owners[0]);const deadline=root.revealUntil;
+ root.refresh();assert.equal(root.revealUntil,deadline);
+ root.entries=[row];root.revealUntil=1;root.tick();assert.equal(root.revealId,'');assert.equal(root.entries[0].code,null);
+});
+test('resume clock gap fails closed before accepting another sensitive request',()=>{
+ const {root}=service();root.lastTickMs=Date.now()-5000;root.entries=[row];root.tick();
+ assert.deepEqual(root.entries,[]);assert.equal(root.sessionState,'unknown');
+});
+
+test('helper completion before the resume timer cannot publish codes or copy success',()=>{
+ for (const kind of ['codes','copy']) {
+   const {root}=service();root.prefs.privacy=false;root.entries=[row];reply(root,kind);
+   root.lastTickMs=Date.now()-10000;root.finish();
+   assert.equal(root.sessionState,'unknown');assert.equal(root.paused,true);
+   assert.deepEqual(root.entries,[]);assert.deepEqual(root.copyEvents,[]);
+ }
+});
+test('queued dispatch before the resume timer drops sensitive work',()=>{
+ for (const kind of ['codes','copy']) {
+   const {root,process}=service();root.pending=[{kind,args:[],generation:root.generation,input:''}];
+   root.lastTickMs=Date.now()-10000;root.dispatch();
+   assert.equal(root.sessionState,'unknown');assert.equal(root.current,null);
+   assert.equal(process.running,false);assert.deepEqual(root.pending,[]);
+ }
+});
+test('reply arriving at reveal expiry is rejected before the expiry timer',()=>{
+ const {root}=service();root.revealId=row.id;root.entries=[row];root.revealUntil=1;reply(root,'codes');
+ root.finish();assert.equal(root.revealId,'');assert.equal(root.entries[0].code,null);
+});
+test('automatic privacy cancellation clears panel busy feedback and permits a new copy',()=>{
+ const panelSource=fs.readFileSync(path.join(__dirname,'../Panel.qml'),'utf8');
+ const handler=panelSource.match(/function onGenerationChanged\(\) \{([\s\S]*?)\n    \}/);
+ assert.ok(handler,'panel observes the service privacy generation');
+ const {root,process}=service();const panel={opened:true,copyingId:row.id,feedback:'old',copiedKey:row.id,localRevealId:row.id,viewGeneration:0,copyGeneration:0,svc:root,privacy:true,clipboardClearSec:20};
+ const timer={stop(){this.stopped=true}};
+ const cancel=new Function('root','feedbackTimer',handler[1]).bind(null,panel,timer);
+ let generation=root.generation;
+ Object.defineProperty(root,'generation',{get:()=>generation,set:v=>{generation=v;cancel()}});
+ const copyBody=panelSource.match(/^  function copyEntry\(entry\) \{([\s\S]*?)\n  \}/m)[1];
+ const copy=new Function('root','entry','with(root){'+copyBody+'}').bind(null,panel);
+ for(const reason of ['session','expiry']) {
+   panel.copyingId=row.id;panel.feedback='old';panel.copiedKey=row.id;panel.localRevealId=row.id;
+   if(reason==='session') root.applySessionState('locked'); else {root.revealUntil=1;root.tick()}
+   assert.equal(panel.copyingId,'');assert.equal(panel.feedback,'');assert.equal(panel.copiedKey,'');assert.equal(panel.localRevealId,'');assert.ok(timer.stopped);
+   root.current=null;process.running=false;root.applySessionState('unlocked');
+   root.current=null;process.running=false;root.pending=[];
+   root.revealOwner=panel;root.revealId=row.id;root.revealUntil=Date.now()+30000;panel.localRevealId=row.id;
+   copy(row);assert.equal(root.current.kind,'copy');assert.equal(panel.copyingId,row.id);
+ }
 });

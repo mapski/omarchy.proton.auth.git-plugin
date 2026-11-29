@@ -6,6 +6,12 @@ function invalidReply(code) {
   return { ok: false, entries: [], error: { code: code || "INVALID_REPLY", message: "Invalid helper response" } }
 }
 
+function lockState(raw) {
+  if (raw === "true" || raw === "true\n") return "locked"
+  if (raw === "false" || raw === "false\n") return "unlocked"
+  return "unknown"
+}
+
 function record(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
@@ -24,6 +30,35 @@ function validId(value) {
 
 function text(value, limit) {
   return typeof value === "string" ? value.slice(0, limit) : ""
+}
+
+function validLabel(value) {
+  if (typeof value !== "string" || value.length > 512) return false
+  var count = 0
+  for (var i = 0; i < value.length; i++) {
+    var c = value.charCodeAt(i)
+    if (c >= 0xd800 && c <= 0xdbff) {
+      var low = value.charCodeAt(++i)
+      if (!(low >= 0xdc00 && low <= 0xdfff)) return false
+    } else if (c >= 0xdc00 && c <= 0xdfff) return false
+    if (++count > 256) return false
+  }
+  return true
+}
+
+function boundedLabel(value, limit) {
+  if (typeof value !== "string") return ""
+  limit = limit === undefined ? 256 : Math.max(0, Math.min(256, limit))
+  var out = "", count = 0
+  for (var i = 0; i < value.length && count < limit; i++, count++) {
+    var c = value.charCodeAt(i)
+    if (c >= 0xd800 && c <= 0xdbff) {
+      var low = value.charCodeAt(i + 1)
+      if (low >= 0xdc00 && low <= 0xdfff) { out += value.slice(i, i + 2); i++ }
+      else out += "\ufffd"
+    } else out += c >= 0xdc00 && c <= 0xdfff ? "\ufffd" : value.charAt(i)
+  }
+  return out
 }
 
 function boundedUtf8(value) {
@@ -48,7 +83,7 @@ function normalizedError(error) {
 }
 
 function parsedEntry(row) {
-  if (!record(row) || !validId(row.id) || typeof row.issuer !== "string" || row.issuer.length > 256 || typeof row.account !== "string" || row.account.length > 256) return null
+  if (!record(row) || !validId(row.id) || !validLabel(row.issuer) || !validLabel(row.account)) return null
   var kind = row.kind === undefined ? "totp" : row.kind
   var hidden = row.code === null && row.nextCode === null && row.period === null && row.digits === null && row.remaining === null
   if (hidden) {
@@ -79,6 +114,10 @@ function parseList(raw) {
   if (!data.ok && !error) return invalidReply()
   if (data.ok && data.error !== undefined && data.error !== null) return invalidReply()
   var out = { ok: data.ok, entries: [], error: error }
+  if (data.sourceRevision !== undefined) {
+    if (typeof data.sourceRevision !== "string" || !/^[0-9a-f]{64}$/.test(data.sourceRevision)) return invalidReply()
+    out.sourceRevision = data.sourceRevision
+  }
   if (data.ok) {
     var ids = []
     for (var i = 0; i < data.entries.length; i++) {
@@ -92,6 +131,7 @@ function parseList(raw) {
   if (finiteNumber(data.now) && data.now >= 0 && data.now <= 8640000000000) out.now = data.now
   if (finiteNumber(data.vaultMtime) && data.vaultMtime >= 0 && data.vaultMtime <= 8640000000000) out.vaultMtime = data.vaultMtime
   if (typeof data.demo === "boolean") out.demo = data.demo
+  if (data.diagnosticsExported === true) out.diagnosticsExported = true
   if (record(data.prefs)) out.prefs = normalizePrefs(data.prefs)
   if (record(data.copy)) {
     out.copy = {}
@@ -136,6 +176,8 @@ function idList(raw, limit) {
 function normalizePrefs(raw) {
   var prefs = record(raw) ? raw : {}
   return { privacy: typeof prefs.privacy === "boolean" ? prefs.privacy : true,
+    density: prefs.density === "compact" ? "compact" : "comfortable",
+    sortMode: prefs.sortMode === "alphabetical" || prefs.sortMode === "vault" ? prefs.sortMode : "recommended",
     pinned: idList(prefs.pinned, 100), recent: idList(prefs.recent, 5) }
 }
 
@@ -143,6 +185,10 @@ function updatePrefs(raw, operation, idOrBool) {
   var prefs = normalizePrefs(raw)
   if (operation === "privacy") {
     if (typeof idOrBool === "boolean") prefs.privacy = idOrBool
+  } else if (operation === "density") {
+    if (idOrBool === "compact" || idOrBool === "comfortable") prefs.density = idOrBool
+  } else if (operation === "sortMode") {
+    if (["recommended", "alphabetical", "vault"].indexOf(idOrBool) >= 0) prefs.sortMode = idOrBool
   } else if (validId(idOrBool)) {
     var index
     if (operation === "pin") {
@@ -181,15 +227,15 @@ function compareText(a, b) {
 function filterAndOrder(entries, query, rawPrefs, recentSnapshot) {
   var prefs = normalizePrefs(rawPrefs)
   var recent = Array.isArray(recentSnapshot) ? idList(recentSnapshot, 5) : prefs.recent
-  var q = text(query, 256).trim().toLowerCase()
+  var q = boundedLabel(query).trim().toLowerCase()
   var tokens = q ? q.split(/\s+/) : []
   var list = Array.isArray(entries) ? entries : []
   var matches = []
   for (var i = 0; i < Math.min(list.length, 1000); i++) {
     var row = list[i]
     if (!record(row) || !validId(row.id)) continue
-    var issuer = text(row.issuer, 256).toLowerCase()
-    var account = text(row.account, 256).toLowerCase()
+    var issuer = boundedLabel(row.issuer).toLowerCase()
+    var account = boundedLabel(row.account).toLowerCase()
     var score = 0
     for (var j = 0; j < tokens.length; j++) {
       var a = fuzzyScore(issuer, tokens[j])
@@ -205,20 +251,22 @@ function filterAndOrder(entries, query, rawPrefs, recentSnapshot) {
       recent: recentIndex === -1 ? 5 : recentIndex, issuer: issuer, account: account, index: i })
   }
   matches.sort(function(a, b) {
-    return a.score - b.score || a.pinned - b.pinned || a.recent - b.recent || compareText(a.issuer, b.issuer) || compareText(a.account, b.account) || compareText(a.row.id, b.row.id) || a.index - b.index
+    var order = prefs.sortMode === "recommended" ? a.recent - b.recent
+      : prefs.sortMode === "vault" ? (Number(b.row.order) || 0) - (Number(a.row.order) || 0) : 0
+    return a.score - b.score || a.pinned - b.pinned || order || compareText(a.issuer, b.issuer) || compareText(a.account, b.account) || compareText(a.row.id, b.row.id) || a.index - b.index
   })
   return matches.map(function(item) { return item.row })
 }
 
 // Compatibility for consumers that still only need a plain text filter.
 function filterEntries(entries, query) {
-  var q = text(query, 256).trim().toLowerCase()
+  var q = boundedLabel(query).trim().toLowerCase()
   var list = Array.isArray(entries) ? entries : []
   var out = []
   for (var i = 0; i < Math.min(list.length, 1000); i++) {
     var e = list[i]
     if (!record(e)) continue
-    var hay = (text(e.issuer, 256) + " " + text(e.account, 256)).toLowerCase()
+    var hay = (boundedLabel(e.issuer) + " " + boundedLabel(e.account)).toLowerCase()
     if (!q || hay.indexOf(q) !== -1) out.push(e)
   }
   return out
@@ -286,15 +334,15 @@ function remainingFraction(remaining, period) {
 }
 
 function entryKey(entry) {
-  return (record(entry) ? text(entry.id, 128) + "|" + text(entry.issuer, 256) + "|" + text(entry.account, 256) : "||")
+  return (record(entry) ? text(entry.id, 128) + "|" + boundedLabel(entry.issuer) + "|" + boundedLabel(entry.account) : "||")
 }
 
 function issuerGlyph(issuer) {
-  var label = text(issuer, 256).trim()
+  var label = boundedLabel(issuer).trim()
   var name = label.toLowerCase().replace(/[^a-z0-9]/g, "")
   var glyphs = { github: "\uf09b", gitlab: "\uf296", google: "\uf1a0", gmail: "\uf1a0", proton: "\uf0e0", protonmail: "\uf0e0", aws: "\uf270", amazon: "\uf270", amazonwebservices: "\uf270", discord: "\udb81\ude6f", microsoft: "\uf17a", apple: "\uf179", facebook: "\uf09a", dropbox: "\uf16b", steam: "\uf1b6", cloudflare: "\uefa2", twitter: "\uf099", x: "\uf099" }
   if (Object.prototype.hasOwnProperty.call(glyphs, name)) return glyphs[name]
-  return label ? label.charAt(0).toUpperCase() : "?"
+  return label ? boundedLabel(label, 1).toUpperCase() : "?"
 }
 
 function errorHint(error) {

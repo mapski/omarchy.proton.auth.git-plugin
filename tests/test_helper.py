@@ -55,7 +55,7 @@ def item(kind='Totp', algorithm='SHA1', digits=6, raw=b'12345678901234567890', *
     return obj
 
 @contextlib.contextmanager
-def vault(objects, source=0, old_id=False, corrupt=False, order=None):
+def vault(objects, source=0, old_id=False, corrupt=False, order=None, outer_labels=False):
     with tempfile.TemporaryDirectory(prefix='proton-synthetic-') as temp:
         db = Path(temp) / 'fixture.sqlite3'
         con = sqlite3.connect(db)
@@ -67,7 +67,8 @@ def vault(objects, source=0, old_id=False, corrupt=False, order=None):
             ct = IV + h.AESGCM(key).encrypt(IV, json.dumps(obj).encode(), h.ITEM_AAD)
             if corrupt and index == len(objects)-1:
                 ct = ct[:-1] + bytes([ct[-1] ^ 1])
-            row = record(string('id', obj['id']), buffer('__encryptedData', ct), b'' if order is None else double('order', order))
+            row = record(string('id', obj['id']), buffer('__encryptedData', ct), b'' if order is None else double('order', order),
+                         string('issuer', obj['issuer'], True) + string('name', obj['name'], True) if outer_labels else b'')
             con.execute('INSERT INTO Records VALUES(2,?)', (row,))
         con.commit()
         con.close()
@@ -158,7 +159,7 @@ class Preferences(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'XDG_STATE_HOME': temp}):
             self.assertTrue(h.prefs_get()['privacy'])
             saved = h.prefs_set({'privacy': False, 'pinned': ['a', 'a', 'b'], 'recent': ['a','b','c','d','e','f'], 'secret': SEED})
-            self.assertEqual(saved, {'privacy': False, 'pinned': ['a','b'], 'recent': ['a','b','c','d','e']})
+            self.assertEqual(saved, {'privacy': False, 'pinned': ['a','b'], 'recent': ['a','b','c','d','e'], 'density':'comfortable', 'sortMode':'recommended'})
             self.assertEqual(h.prefs_get(), saved)
             p = h.state_dir() / 'prefs.json'
             self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)

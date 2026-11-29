@@ -22,7 +22,7 @@ STATE_DIR="$STATE_BASE/$PLUGIN_ID"
 INSTALL_ID_FILE="$STATE_DIR/install-id"
 
 # Files that make up the installed plugin (everything else is repo tooling).
-PAYLOAD=(manifest.json BarWidget.qml Panel.qml Service.qml Model.js ProtonAuthIcon.qml
+PAYLOAD=(manifest.json BarWidget.qml Panel.qml Service.qml SessionState.qml i18n/en.json Model.js ProtonAuthIcon.qml
          bin/protonauth-list bin/protonauth_list.py bin/protonauth_clipboard.py assets/icon.svg
          LICENSE README.md CHANGELOG.md SECURITY.md)
 

@@ -57,6 +57,7 @@ test("install.sh never touches a pre-existing staging-looking dir", () => {
     for (const f of foreign) assert.ok(intact(f), `${f} was modified`);
     const target = path.join(sb.plugins, ID);
     assert.equal(JSON.parse(fs.readFileSync(path.join(target, "manifest.json"), "utf8")).id, ID);
+    for (const file of ["SessionState.qml", "i18n/en.json", "Model.js"]) assert.ok(fs.existsSync(path.join(target,file)), file);
     // No staging dir of our own left behind.
     const leftovers = fs.readdirSync(sb.plugins).filter((n) => n.startsWith(`.${ID}.install.`));
     assert.equal(leftovers.length, foreign.length);

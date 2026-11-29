@@ -20,11 +20,22 @@ Item {
   property string updatedAt: ""
   property int now: 0
   property int vaultMtime: 0
+  property string sourceRevision: ""
+  property string lastReadAt: ""
+  property double lastReadMs: 0
+  property double refreshDueAt: 0
+  property string refreshState: "idle"
   property bool refreshing: false
   property var prefs: Model.normalizePrefs({})
   property bool prefsLoaded: false
   property string prefsError: ""
-  readonly property bool privacy: !prefsLoaded || prefs.privacy !== false
+  readonly property bool privacy: forcePrivate || !prefsLoaded || prefs.privacy !== false
+  property bool forcePrivate: false
+  property string sessionState: demoMode ? "unlocked" : "unknown"
+  property bool paused: !demoMode
+  property string pauseReason: "session"
+  property double revealUntil: 0
+  property double lastTickMs: Date.now()
   property string revealId: ""
   property var revealOwner: null
   property int prefsRevision: 0
@@ -41,31 +52,43 @@ Item {
   property bool _oversized: false
   property bool _started: false
   signal copyFinished(string accountId, bool success, bool usedNext)
+  signal diagnosticsFinished(bool success)
 
   function modeArgs(args) { return demoMode ? args.concat(["--demo"]) : args }
   function request(args, kind, input, accountId) {
     var call = { args: args, kind: kind, input: input || "", accountId: accountId || "",
                  generation: generation, serial: requestSerial, prefsRevision: prefsRevision, prefsEpoch: prefsEpoch }
-    // Keep only the latest pending code view or full preferences document.
-    pending = pending.filter(p => p.kind !== kind || (kind !== "codes" && kind !== "prefs-set"))
-    pending = pending.concat([call])
+    // One pending request per kind; user actions precede background probes.
+    pending = pending.filter(p => p.kind !== kind)
+    if (kind === "copy") pending = [call].concat(pending)
+    else if (kind === "codes") {
+      var copies = pending.filter(p => p.kind === "copy")
+      pending = copies.concat([call], pending.filter(p => p.kind !== "copy"))
+    } else pending = pending.concat([call])
     dispatch()
   }
   function dispatch() {
+    // A process callback can run before the periodic timer after resume.
+    // Invalidate first, before selecting any queued sensitive request.
+    tick()
     if (current || listProcess.running || pending.length === 0) return
     var next = pending[0]
     pending = pending.slice(1)
-    if (next.kind === "codes" && (next.generation !== generation || owners.length === 0)) {
+    if ((next.kind === "codes" || next.kind === "copy") && (paused || sessionState !== "unlocked" || next.generation !== generation || owners.length === 0)) {
       dispatch(); return
     }
     current = next
     _out = ""; _timedOut = false; _oversized = false; _started = false
     refreshing = next.kind === "codes"
+    if (refreshing) { lastReadMs = Date.now(); refreshState = "reading" }
+    else if (next.kind === "probe") refreshState = "checking"
     listProcess.command = [helperPath].concat(next.args)
     listProcess.stdinEnabled = next.input !== ""
     listProcess.running = true
   }
   function finish() {
+    // Enforce clock gaps and reveal deadlines at the publication boundary.
+    tick()
     if (!current) return
     var call = current
     var raw = _out
@@ -85,6 +108,16 @@ Item {
       updatedAt = String(reply.updatedAt || "")
       now = Number(reply.now) || Math.floor(Date.now() / 1000)
       vaultMtime = Number(reply.vaultMtime) || vaultMtime
+      refreshState = ok ? "idle" : "error"
+      if (ok) {
+        sourceRevision = reply.sourceRevision || ""
+        lastReadAt = updatedAt
+        if (Model.findIndexById(entries, revealId) < 0) { revealId = ""; revealOwner = null }
+      }
+    } else if (call.kind === "probe" && fresh && owners.length) {
+      refreshState = reply.ok ? "idle" : "error"
+      if (!reply.ok) { error = reply.error; ok = false }
+      if ((!reply.ok || reply.sourceRevision !== sourceRevision) && !refreshDueAt) refreshDueAt = Date.now() + 200
     } else if (call.kind === "check" && fresh) {
       var wasOk = ok
       var previousMtime = vaultMtime
@@ -96,7 +129,7 @@ Item {
         requestSerial++
         revealId = ""
         entries = Model.hiddenEntries(entries, "")
-      } else if (owners.length && (!wasOk || previousMtime !== vaultMtime)) refresh()
+      } else if (owners.length && (!wasOk || previousMtime !== vaultMtime || reply.sourceRevision !== sourceRevision)) refresh(false, true)
     } else if ((call.kind === "prefs-get" || call.kind === "prefs-set") && call.prefsEpoch === prefsEpoch) {
       if (reply.ok && reply.prefs && (call.kind === "prefs-get" || call.prefsRevision === prefsRevision)) {
         prefsError = ""
@@ -104,12 +137,15 @@ Item {
         prefs = Model.normalizePrefs(reply.prefs)
         if (owners.length) refresh()
       } else if (!reply.ok && (call.kind === "prefs-get" || call.prefsRevision === prefsRevision)) {
-        prefsError = prefsLoaded ? "Preferences not saved — click to retry" : "Preferences unavailable — click to retry"
+        prefsError = prefsLoaded ? "prefs.saveFailed" : "prefs.unavailable"
       }
-    } else if (call.kind === "copy") {
-      copyFinished(call.accountId, fresh && reply.ok === true, !!(reply.copy && reply.copy.usedNext))
+    } else if (call.kind === "diagnostics") {
+      diagnosticsFinished(reply.ok === true && reply.diagnosticsExported === true)
+    } else if (call.kind === "copy" && fresh && !paused) {
+      copyFinished(call.accountId, reply.ok === true, !!(reply.copy && reply.copy.usedNext))
       if (reply.ok && fresh) editPrefs("recent", call.accountId)
     }
+    if (paused) refreshState = "paused"
     Qt.callLater(dispatch)
   }
   function panelOpened(owner, panelSettings) {
@@ -132,19 +168,63 @@ Item {
     requestSerial++
     revealId = ""
     revealOwner = null
+    revealUntil = 0
     entries = []
     _out = ""
-    pending = pending.filter(p => p.kind !== "codes")
-    if (current && current.kind === "codes") listProcess.running = false
+    refreshDueAt = 0
+    refreshState = "idle"
+    pending = pending.filter(p => p.kind !== "codes" && p.kind !== "copy" && p.kind !== "probe")
+    if (current && (current.kind === "codes" || current.kind === "copy")) listProcess.running = false
+  }
+  function pauseSensitive(reason) {
+    forget()
+    paused = true
+    if (pauseReason !== "manual" || reason === "manual") pauseReason = reason || "session"
+    refreshState = "paused"
+  }
+  function resumeSensitive() {
+    if (sessionState !== "unlocked") return
+    paused = false
+    pauseReason = ""
+    forcePrivate = true
+    refreshState = "idle"
+    refresh()
+  }
+  function applySessionState(state) {
+    sessionState = state === "unlocked" || state === "locked" ? state : "unknown"
+    if (sessionState !== "unlocked") {
+      if (!paused || entries.length) pauseSensitive("session")
+    } else if (paused && pauseReason !== "manual") resumeSensitive()
+  }
+  function hideReveal() {
+    generation++; requestSerial++
+    revealId = ""; revealOwner = null; revealUntil = 0
+    entries = Model.hiddenEntries(entries, "")
+    _out = ""
+    pending = pending.filter(p => p.kind !== "codes" && p.kind !== "copy")
+    if (current && (current.kind === "codes" || current.kind === "copy")) listProcess.running = false
+  }
+  function tick() {
+    var time = Date.now()
+    if (!demoMode && (time - lastTickMs > 3000 || time < lastTickMs)) {
+      applySessionState("unknown")
+    }
+    lastTickMs = time
+    if (revealUntil && time >= revealUntil) hideReveal()
   }
   function reveal(accountId, owner) {
+    tick()
+    if (paused || sessionState !== "unlocked") return
     revealOwner = owner || null
     revealId = String(accountId || "")
+    revealUntil = revealId ? Date.now() + 30000 : 0
     entries = Model.hiddenEntries(entries, revealId)
     refresh()
   }
-  function refresh(allowPrompt) {
-    if (!owners.length) return
+  function refresh(allowPrompt, background) {
+    if (!owners.length || paused || sessionState !== "unlocked") return
+    if (background && ((current && current.kind === "codes") || pending.some(p => p.kind === "codes"))) return
+    refreshDueAt = 0
     requestSerial++
     var args = privacy ? ["--private"] : []
     if (privacy && revealId) args = args.concat(["--reveal", revealId])
@@ -152,8 +232,18 @@ Item {
     request(modeArgs(args), "codes", "", "")
   }
   function check() { request(modeArgs(["--check"]), "check", "", "") }
+  function probe() { request(modeArgs(["--probe"]), "probe", "", "") }
+  function poll() {
+    if (!owners.length || paused) return
+    if (Date.now() - lastReadMs >= 15000) refresh(false, true)
+    else probe()
+  }
+  function runScheduledRefresh() {
+    if (refreshDueAt && Date.now() >= refreshDueAt) refresh(false, true)
+  }
   function copy(accountId, clearAfter) {
-    if (!accountId || !owners.length) return
+    tick()
+    if (!accountId || !owners.length || paused || sessionState !== "unlocked") return
     request(modeArgs(["--copy", String(accountId), "--clear-after", String(clearAfter)]), "copy", "", accountId)
   }
   function editPrefs(operation, value) {
@@ -162,11 +252,8 @@ Item {
     var next = Model.updatePrefs(prefs, operation, value)
     prefsRevision++
     if (operation === "privacy") {
-      generation++
-      requestSerial++
-      revealId = ""
-      entries = Model.hiddenEntries(entries, "")
-      _out = ""
+      forcePrivate = false
+      hideReveal()
     }
     prefs = next
     if (!demoMode) request(["--prefs-set"], "prefs-set", JSON.stringify(next), "")
@@ -177,6 +264,11 @@ Item {
     if (prefsLoaded) request(["--prefs-set"], "prefs-set", JSON.stringify(prefs), "")
     else request(["--prefs-get"], "prefs-get", "", "")
   }
+  function exportDiagnostics() {
+    var report = {lastReadAt:lastReadAt, errorCode:error && error.code ? error.code : "",
+                  sessionState:sessionState, refreshState:refreshState}
+    request(["--diagnostics-export"], "diagnostics", JSON.stringify(report), "")
+  }
   onDemoModeChanged: {
     prefsEpoch++
     forget()
@@ -184,6 +276,9 @@ Item {
     prefsError = ""
     prefs = Model.normalizePrefs({})
     prefsLoaded = demoMode
+    paused = !demoMode
+    pauseReason = "session"
+    sessionState = demoMode ? "unlocked" : "unknown"
     if (!demoMode) request(["--prefs-get"], "prefs-get", "", "")
     if (owners.length) refresh()
   }
@@ -191,6 +286,14 @@ Item {
     if (demoMode) { prefsLoaded = true; check() }
     else { request(["--prefs-get"], "prefs-get", "", ""); check() }
   })
+  SessionState {
+    // Closing a view is not a session transition. Keep the public lock
+    // observer alive so normal reopen preserves the user's privacy choice,
+    // while locks and observer failures between openings still hide codes.
+    active: !root.demoMode
+    onStateChanged: if (!root.demoMode) root.applySessionState(state)
+    onChecked: if (!root.demoMode) root.applySessionState(state)
+  }
   Process {
     id: listProcess
     running: false
@@ -216,6 +319,26 @@ Item {
     onRunningChanged: if (!running && root.current) Qt.callLater(function() {
       if (!listProcess.running && root.current) root.finish()
     })
+  }
+  Timer {
+    interval: 250
+    // Keep measuring elapsed time while closed: an ordinary closed interval
+    // must not look like a suspend gap on the next request.
+    running: !root.demoMode || root.owners.length > 0
+    repeat: true
+    onTriggered: root.tick()
+  }
+  Timer {
+    interval: 1000
+    running: root.owners.length > 0
+    repeat: true
+    onTriggered: root.poll()
+  }
+  Timer {
+    interval: 200
+    running: root.refreshDueAt > 0 && root.owners.length > 0
+    repeat: true
+    onTriggered: root.runScheduledRefresh()
   }
   Timer {
     interval: root.current && root.current.args.indexOf("--allow-prompt") >= 0 ? 125000 : 30000

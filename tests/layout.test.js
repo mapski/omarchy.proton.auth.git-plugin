@@ -15,15 +15,18 @@ test("rendered popup contains cards and scrolls keyboard selection", {
     const shell = path.join(process.env.OMARCHY_PATH || "/usr/share/omarchy", "shell");
     for (const name of ["Commons", "Ui"]) fs.symlinkSync(path.join(shell, name), path.join(dir, name));
     fs.symlinkSync(path.resolve(process.env.PROTONAUTH_PLUGIN_DIR || path.join(__dirname, "..")), path.join(dir, "plugin"));
+    fs.writeFileSync(path.join(dir,"language"),"en\n");
     const source = fs.readFileSync(path.join(__dirname, "qml/layout.qml"), "utf8")
       .replace('import "../../" as Plugin', 'import "plugin" as Plugin');
     fs.writeFileSync(path.join(dir, "shell.qml"), source);
     const result = spawnSync("quickshell", ["-p", dir, "--no-duplicate"], {
-      encoding: "utf8", timeout: 15000,
+      encoding: "utf8", timeout: 45000,
+      env: {...process.env, OMARCHY_LANGUAGE_FILE:path.join(dir,"language")},
     });
     const output = result.stdout + result.stderr;
+    if (process.env.PROTONAUTH_LAYOUT_LOG) fs.writeFileSync(process.env.PROTONAUTH_LAYOUT_LOG, output);
     assert.equal(result.status, 0, output);
-    assert.doesNotMatch(output, /LAYOUT_FAIL|TypeError|ReferenceError|Binding loop|Failed to load configuration/);
+    assert.doesNotMatch(output, /LAYOUT_FAIL|LAYOUT_EXTERNAL_DISMISSAL|TypeError|ReferenceError|Binding loop|Failed to load configuration|Unable to assign|without rebuilding the package/);
     assert.match(output, /LAYOUT_PASS/);
   } finally {
     fs.rmSync(dir, {recursive: true, force: true});

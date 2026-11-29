@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 try:
     from cryptography.exceptions import InvalidTag
@@ -186,11 +186,60 @@ def find_idb() -> Path:
                 names = {r[0] for r in con.execute("SELECT name FROM ObjectStoreInfo LIMIT 32")}
             if {"items", "storageKey"} <= names:
                 candidates.append(path)
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", 0) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise Err("VAULT_BUSY", "vault is busy; retry shortly") from exc
+            continue
         except (sqlite3.Error, OSError):
             continue
     if not candidates:
         raise Err("VAULT_UNREADABLE", "no IndexedDB with items/storageKey stores")
-    return max(candidates, key=lambda p: p.stat().st_mtime)
+    if len(candidates) != 1:
+        raise Err("VAULT_AMBIGUOUS", "multiple Proton vaults found; choose the active profile in Proton")
+    return candidates[0]
+
+
+def source_revision(db: Path) -> str:
+    """Opaque invalidation hint, not a content checksum or cloud-sync status."""
+    metadata = []
+    for index, path in enumerate((db, Path(str(db) + "-wal"))):
+        try:
+            info = path.lstat()
+        except FileNotFoundError as exc:
+            if index == 0:
+                raise Err("VAULT_CHANGED", "vault changed during read; retry shortly") from exc
+            metadata.append(None)
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_DB_BYTES:
+            raise Err("OUTPUT_TOO_LARGE", "vault database exceeds safe input bounds")
+        metadata.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    return hashlib.sha256(json.dumps(metadata, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def probe() -> dict:
+    """No snapshot, keyring access, item reads or decryption."""
+    return success(sourceRevision=source_revision(find_idb()))
+
+
+def consistent_read(reader, *args) -> dict:
+    # Retry at most once. Never describe a read racing a commit as current.
+    for _attempt in range(2):
+        try:
+            db = find_idb()
+            before = source_revision(db)
+            payload = reader(db, *args)
+            after = source_revision(db)
+            if before == after:
+                payload["sourceRevision"] = after
+                return payload
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", 0) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise Err("VAULT_BUSY", "vault is busy; retry shortly") from exc
+            raise
+        except Err as exc:
+            if exc.code != "VAULT_CHANGED":
+                raise
+    raise Err("VAULT_CHANGED", "vault changed during read; retry shortly")
 
 
 @contextlib.contextmanager
@@ -214,6 +263,8 @@ def vault_snapshot(src: Path):
         try:
             deadline = time.monotonic() + HELPER_TIMEOUT_SEC
             def progress(_status, _remaining, total):
+                if _status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise Err("VAULT_BUSY", "vault is busy; retry shortly")
                 if total * 4096 > MAX_DB_BYTES or time.monotonic() > deadline:
                     raise Err("OUTPUT_TOO_LARGE", "vault snapshot exceeds safe input bounds")
             src_con.backup(dst_con, pages=256, progress=progress)
@@ -680,8 +731,17 @@ def success(entries=None, now=None, **extra) -> dict:
             "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "error": None, **extra}
 
 
+def bounded_label(value: str, limit: int = MAX_LABEL_CHARS) -> str:
+    # Python counts Unicode scalars except malformed lone surrogate values.
+    # Replace those instead of exporting invalid Unicode to the UI boundary.
+    return "".join("\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c for c in value[:limit])
+
+
 def list_entries(private: bool = False, reveal: str | None = None, only: str | None = None) -> dict:
-    source_db = find_idb()
+    return consistent_read(_list_entries, private, reveal, only)
+
+
+def _list_entries(source_db: Path, private: bool, reveal: str | None, only: str | None) -> dict:
     mtime = int(source_db.stat().st_mtime)
     with vault_snapshot(source_db) as idb:
         sk_rows = load_rows(idb, "storageKey")
@@ -718,7 +778,7 @@ def list_entries(private: bool = False, reveal: str | None = None, only: str | N
             account = extract_hb_string_after(b"name", vb) or obj.get("name") or ""
             if not isinstance(issuer, str) or not isinstance(account, str):
                 raise Err("UNSUPPORTED_SCHEMA", "invalid item labels")
-            entry = {"id": entry_id, "issuer": issuer[:MAX_LABEL_CHARS], "account": account[:MAX_LABEL_CHARS],
+            entry = {"id": entry_id, "issuer": bounded_label(issuer), "account": bounded_label(account),
                      "order": extract_number_after(b"order", vb) or 0, **dict.fromkeys(HIDDEN_FIELDS)}
             if only is None or only == entry_id:
                 entries.append(entry)
@@ -781,7 +841,9 @@ def normalize_prefs(value) -> dict:
     privacy = value.get("privacy", True)
     if not isinstance(privacy, bool):
         raise Err("PREFS_INVALID", "privacy must be a boolean")
-    return {"privacy": privacy, "pinned": ids("pinned", 100), "recent": ids("recent", 5)}
+    return {"privacy": privacy, "pinned": ids("pinned", 100), "recent": ids("recent", 5),
+            "density": "compact" if value.get("density") == "compact" else "comfortable",
+            "sortMode": value.get("sortMode") if value.get("sortMode") in ("alphabetical", "vault") else "recommended"}
 
 
 def _prefs_read(fd) -> dict:
@@ -831,6 +893,53 @@ def prefs_set(value: dict) -> dict:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(name, dir_fd=fd)
     return value
+
+
+def export_diagnostics(value: dict) -> dict:
+    """Explicit, local export. No vault discovery, keyring or clipboard access."""
+    if not isinstance(value, dict):
+        raise Err("DIAGNOSTICS_FAILED", "invalid diagnostics request")
+    def field(key, pattern, default=""):
+        raw = value.get(key)
+        return raw if isinstance(raw, str) and len(raw) <= 64 and re.fullmatch(pattern, raw) else default
+    import cryptography
+    versions = {"python": sys.version.split()[0], "cryptography": cryptography.__version__, "sqlite": sqlite3.sqlite_version}
+    packages = ("omarchy", "quickshell", "qt6-base", "qt6-declarative", "hyprland", "proton-authenticator-bin", "webkit2gtk-4.1", "wl-clipboard", "libsecret")
+    try:
+        _code, output = run_bounded(["/usr/bin/pacman", "-Q", *packages], 4096, 2)
+        for line in output.decode("ascii", errors="replace").splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0] in packages and re.fullmatch(r"[0-9][A-Za-z0-9.+_:\-]{0,63}", parts[1]):
+                versions[parts[0]] = parts[1]
+    except (OSError, Err):
+        pass  # Non-Arch fixture/CI: record only versions we can establish.
+    report = {"pluginVersion": __version__, "versions": versions,
+              "capabilities": ["package-manager", "installer", "local-vault", "secret-service", "sensitive-clipboard", "session-lock-polling"],
+              "lastReadAt": field("lastReadAt", r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"),
+              "errorCode": field("errorCode", r"[A-Z][A-Z0-9_]{0,63}"),
+              "sessionState": field("sessionState", r"unknown|unlocked|locked", "unknown"),
+              "refreshState": field("refreshState", r"idle|checking|reading|error|paused", "paused")}
+    raw = json.dumps(report, indent=2).encode("utf-8") + b"\n"
+    with prefs_directory(create=True) as fd:
+        try:
+            existing = os.stat("diagnostics.json", dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(existing.st_mode) or existing.st_uid != os.getuid() or existing.st_nlink != 1:
+                raise Err("DIAGNOSTICS_FAILED", "unsafe diagnostics destination")
+        except FileNotFoundError:
+            pass
+        name = ".diagnostics-" + secrets.token_hex(8)
+        try:
+            dfd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+            with os.fdopen(dfd, "wb") as file:
+                file.write(raw)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(name, "diagnostics.json", src_dir_fd=fd, dst_dir_fd=fd)
+            os.fsync(fd)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(name, dir_fd=fd)
+    return success(diagnosticsExported=True)
 
 
 def clipboard_copy(code: str, clear_after: int) -> None:
@@ -897,7 +1006,10 @@ def fail(code: str, message: str) -> dict:
 
 def check() -> dict:
     """Diagnose dependencies and key access without decrypting items/codes."""
-    idb = find_idb()
+    return consistent_read(_check)
+
+
+def _check(idb: Path) -> dict:
     with vault_snapshot(idb) as tmp:
         sk_rows = load_rows(tmp, "storageKey")
         if not sk_rows:
@@ -933,7 +1045,7 @@ def demo(private=False, reveal=None, only=None) -> dict:
             entries.append({"id": entry_id, "issuer": issuer, "account": account, "order": 0, **fields})
     if only is not None and not entries:
         raise Err("ENTRY_MISSING", "selected demo account is missing")
-    return success(entries, now, demo=True)
+    return success(entries, now, demo=True, sourceRevision="0" * 64)
 
 
 def _exit_on_signal(signum, _frame):
@@ -966,6 +1078,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     modes = ap.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true")
+    modes.add_argument("--probe", action="store_true")
+    modes.add_argument("--diagnostics-export", action="store_true")
     modes.add_argument("--prefs-get", action="store_true")
     modes.add_argument("--prefs-set", action="store_true")
     modes.add_argument("--copy", metavar="ID")
@@ -986,7 +1100,7 @@ def main() -> int:
             raise Err("INVALID_ARGUMENT", "--reveal requires --private")
         if args.prefs_get:
             payload = success(prefs=prefs_get())
-        elif args.prefs_set:
+        elif args.prefs_set or args.diagnostics_export:
             raw = sys.stdin.buffer.read(MAX_PREFS_BYTES+1)
             if len(raw) > MAX_PREFS_BYTES:
                 raise Err("PREFS_INVALID", "preferences exceed safe input bounds")
@@ -994,15 +1108,18 @@ def main() -> int:
                 value = json.loads(raw)
             except (ValueError, UnicodeError) as exc:
                 raise Err("PREFS_INVALID", "invalid preferences JSON") from exc
-            payload = success(prefs=prefs_set(value))
+            payload = export_diagnostics(value) if args.diagnostics_export else success(prefs=prefs_set(value))
         else:
             if _IMPORT_ERROR is not None:
                 raise Err("DEPS_MISSING", "cryptography is missing (install python-cryptography)")
             if args.copy:
                 payload = copy_entry(args.copy, args.clear_after, args.demo)
             elif args.demo:
-                payload = (success(demo=True, check={"keyring": "demo", "items": len(DEMO_ACCOUNTS), "protections": protections})
+                payload = (success(demo=True, sourceRevision="0" * 64) if args.probe else
+                           success(demo=True, sourceRevision="0" * 64, check={"keyring": "demo", "items": len(DEMO_ACCOUNTS), "protections": protections})
                            if args.check else demo(args.private, args.reveal, args.only))
+            elif args.probe:
+                payload = probe()
             elif args.check:
                 payload = check()
                 payload["check"]["protections"] = protections
