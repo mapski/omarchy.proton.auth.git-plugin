@@ -57,7 +57,7 @@ test("install.sh never touches a pre-existing staging-looking dir", () => {
     for (const f of foreign) assert.ok(intact(f), `${f} was modified`);
     const target = path.join(sb.plugins, ID);
     assert.equal(JSON.parse(fs.readFileSync(path.join(target, "manifest.json"), "utf8")).id, ID);
-    for (const file of ["SessionState.qml", "i18n/en.json", "Model.js"]) assert.ok(fs.existsSync(path.join(target,file)), file);
+    for (const file of ["SessionState.qml", "OtpText.qml", "i18n/en.json", "Model.js"]) assert.ok(fs.existsSync(path.join(target,file)), file);
     // No staging dir of our own left behind.
     const leftovers = fs.readdirSync(sb.plugins).filter((n) => n.startsWith(`.${ID}.install.`));
     assert.equal(leftovers.length, foreign.length);
@@ -235,6 +235,26 @@ function tsAt(d) {
   const p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
+
+test("install.sh --no-enable stages the replacement without retiring an active legacy plugin", () => {
+  const sb = sandbox();
+  try {
+    withStubs(sb);
+    const bin = path.join(sb.base, "bin"), calls = path.join(sb.base, "calls");
+    // Record only the external command boundary; the installer and ownership
+    // checks run unchanged against real files in this disposable sandbox.
+    fs.writeFileSync(path.join(bin, "omarchy"),
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\ncase "$*" in\n "plugin list --json") echo '[]' ;;\nesac\n`);
+    const legacy = path.join(sb.plugins, "mp.protonauth");
+    sentinelDir(legacy);
+    fs.writeFileSync(path.join(legacy, "manifest.json"), JSON.stringify({id:"mp.protonauth"}));
+    sh(sb, "install.sh", "--no-enable");
+    const operations = fs.existsSync(calls) ? fs.readFileSync(calls, "utf8") : "";
+    assert.doesNotMatch(operations, /plugin (disable|enable) /, "copy-only install must preserve the active bar");
+    assert.ok(intact(legacy), "copy-only install must preserve the old plugin directory");
+    assert.equal(JSON.parse(fs.readFileSync(path.join(sb.plugins, ID, "manifest.json"), "utf8")).id, ID);
+  } finally { cleanup(sb); }
+});
 
 test("install.sh: shell.json backup never writes through a planted path; foreign legacy dir untouched", () => {
   const sb = sandbox();

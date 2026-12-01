@@ -6,7 +6,7 @@ Marketplace verification is not a security audit or certification.
 
 ## Supported version
 
-Security fixes target **1.2.1**, the current stable release. Keep the official app and system runtime dependencies
+Security fixes target **1.2.2**, the current stable release. Keep the official app and system runtime dependencies
 updated as well.
 
 ## Reporting
@@ -51,7 +51,8 @@ plugin’s control. Successful startup is not proof of end-to-end paste delivery
 Preferences contain account IDs, privacy mode, density, sort order, pins and recents, not labels or
 codes. IDs can still reveal usage patterns to a process that can read your user
 files or process arguments. State uses private permissions and atomic writes;
-read/save errors remain visible and can be retried.
+read/save errors remain visible and can be retried. Version 1.2.2 rejects
+late preference-read replies after newer local edits, including their error state.
 
 Reveals expire after 30 seconds without renewal from background refresh.
 Pause and last-owner close cancel sensitive requests and invalidate late replies.
@@ -60,7 +61,9 @@ when the panel is closed; unknown state fails closed. Normal close/reopen retain
 the saved Visible/Hidden choice without restoring cached account details.
 This does not guarantee instantaneous concealment on lock or while the shell is
 suspended. Resume begins with a fresh private read; detached clipboard owners
-retain their original TTL. No global clipboard clear is introduced.
+retain their original TTL. No global clipboard clear is introduced. Code-change motion renders
+only the new value; masking and teardown cancel it immediately. Reduced motion
+disables this transition.
 
 Revision probes hash bounded DB/WAL metadata only and do not access keys/items.
 A full read racing a source change retries once, then fails with a typed error.

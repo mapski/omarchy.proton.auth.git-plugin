@@ -54,6 +54,28 @@ test('failed initial preferences keep privacy on and offer a retry',()=>{
   assert.match(root.prefsError,/unavailable/);assert.equal(root.prefs.privacy,true);
   process.running=false;root.retryPrefs();assert.equal(root.current.kind,'prefs-get');
 });
+for (const succeeds of [true,false]) test(`late preference retry ${succeeds ? 'success' : 'failure'} cannot replace newer user choices`,()=>{
+  const {root,process,deferred}=service();
+  function respond(payload) {
+    process.running=false;root._started=true;root._out=JSON.stringify(payload);root.finish();
+    while(deferred.length) deferred.shift()();
+  }
+  const oldPrefs={privacy:false,pinned:[],recent:[]}, okay={ok:true,entries:[],error:null};
+  root.prefsLoaded=false;root.prefsError='prefs.unavailable';
+  root.retryPrefs();root.retryPrefs();
+  respond({...okay,prefs:oldPrefs});
+  root.editPrefs('privacy',true);root.editPrefs('pin','first-pin');
+  while(root.current && root.current.kind==='codes') respond(okay);
+  assert.equal(root.current.kind,'prefs-get','a second pre-edit read is still in flight');
+  respond(succeeds ? {...okay,prefs:oldPrefs} : {ok:false,entries:[],error:{code:'PREFS_INVALID'}});
+  assert.equal(root.prefs.privacy,true,'the latest Hidden choice must survive the old read');
+  assert.deepEqual(root.prefs.pinned,['first-pin']);
+  assert.equal(root.prefsError,'','an obsolete read failure must not become a save failure');
+  root.editPrefs('pin','second-pin');
+  const save=root.pending.find(p=>p.kind==='prefs-set') || root.current;
+  assert.equal(JSON.parse(save.input).privacy,true);
+  assert.deepEqual(JSON.parse(save.input).pinned,['first-pin','second-pin']);
+});
 test('failed preference persistence retains newer state and retries that state',()=>{
   const {root,process}=service();root.prefs={privacy:true,pinned:['A'],recent:[]};reply(root,'prefs-set');root._out=JSON.stringify({ok:false,entries:[],error:{code:'PREFS_FAILED'}});root.finish();
   assert.match(root.prefsError,/saveFailed/);process.running=false;root.retryPrefs();assert.deepEqual(JSON.parse(root.current.input).pinned,['A']);

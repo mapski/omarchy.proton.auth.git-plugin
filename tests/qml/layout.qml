@@ -45,6 +45,7 @@ ShellRoot {
   property int inputPhase: 0
   property int startupChecks: 0
   property int localeChecks: 0
+  property int emptyLayoutChecks: 0
   FileView { id: fixtureLanguage; path: Quickshell.env("OMARCHY_LANGUAGE_FILE"); blockLoading:true }
   TestCase { id: inputProbe; when: false; name: "PluginInput" }
 
@@ -169,6 +170,10 @@ ShellRoot {
           var row = card.children[0]
           if (card.index === 0) console.log("LAYOUT_CARD_DIM", card.height, row.height, row.implicitHeight)
           check(row.height >= row.implicitHeight, "card border must enclose its text and countdown")
+          var top = card.mapToItem(viewport, 0, 0).y
+          if (top >= -1 && top < viewport.height - 1)
+            check(top + card.height <= viewport.height + 1,
+                  "resting viewport must end after a complete account card")
         }
         // Mixed six/eight-digit demo codes must share one countdown/Next column.
         var centers = cards.map(card => {
@@ -248,6 +253,12 @@ ShellRoot {
         plugin.searchText = "no-demo-account-matches-this"
       } else if (phase === 6) {
         check(cards.length === 0, "search filters the cards")
+        // Delegate removal and popup geometry polish may span frames under
+        // the 1,000-row stress load. Wait for the observable result, bounded.
+        if (popup.contentHeight >= crowdedHeight && emptyLayoutChecks++ < 5) {
+          console.log("LAYOUT_EMPTY_PENDING", cards.length, popup.contentHeight, crowdedHeight)
+          return
+        }
         check(popup.contentHeight < crowdedHeight, "border shrinks for no matches")
         if (viewport) check(viewport.contentY === 0, "search resets scroll position")
         // Start a real demo helper request, then close before its exit signal.

@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
-__version__ = "1.2.1"
+__version__ = "1.2.2"
 
 try:
     from cryptography.exceptions import InvalidTag

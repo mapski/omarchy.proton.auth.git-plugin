@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-01
+
+- Size the account viewport to complete measured cards within the host height limit, avoiding a chopped bottom code when opening either density. Preserve native scrolling and keyboard access to the final account.
+- Fade in a changed current code using native reduced-motion settings. Hiding, closing and Pause cancel the fade immediately; no outgoing code is kept for animation.
+- Ignore stale preference-read replies after a newer user edit, preserving Visible/Hidden, pins and save-error state. Normal close/reopen retains the chosen visibility; session recovery still starts private.
+- Explain unsupported accounts in compact mode and reserve enough width for the explanation and bold codes.
+- Keep legacy widgets and their folders intact when running the installer with `--no-enable`.
+- Embed a complete synthetic panel capture in README and add rendered regressions for six-account clipping, large text, rollover motion and immediate masking.
+
 ## [1.2.1] - 2026-11-30
 
 - Fix the startup `Service.qml` TypeError when the bar assigns its shared service after creating the panel. Wait for host assignment before creating a local fallback, while preserving standalone demo mode.

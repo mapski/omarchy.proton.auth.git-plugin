@@ -30,7 +30,10 @@ ShellRoot {
       if (!svc.entries.some(e=>e.id===svc.revealId && e.code)) return
       svc.owners=[]
       all.filter(o=>o.repeat===true && o.interval===1000).forEach(o=>o.stop())
-      svc.entries=svc.entries.slice(0,3)
+      svc.now=Math.floor(Date.now()/1000)
+      plugin.clockMs=svc.now*1000
+      svc.entries=svc.entries.slice(0,3).map(e=>Object.assign({},e,
+        e.code ? {code:"123456",nextCode:"654321",period:30,remaining:24} : {}))
       step++
     } else if (step===3) {
       var surface=all.find(o=>o.contentTopInset!==undefined && o.width>200 && o.height>200)
@@ -44,10 +47,12 @@ ShellRoot {
       console.log("PREVIEW_GEOMETRY",JSON.stringify({density:svc.prefs.density,
         cards:cards.length,width:surface.width,height:surface.height,
         contentHeight:viewport.contentHeight,viewportHeight:viewport.height}))
+      var scale=Number(Quickshell.env("PROTONAUTH_PREVIEW_SCALE") || "1")
+      scale=Math.max(1,Math.min(3,scale))
       surface.grabToImage(result=>{
         var saved=result.saveToFile(Quickshell.env("PROTONAUTH_LAYOUT_PREVIEW"))
         console.log(saved ? "PREVIEW_PASS" : "PREVIEW_FAIL save");Qt.quit()
-      })
+      },Qt.size(Math.round(surface.width*scale),Math.round(surface.height*scale)))
       step++
     }
   } }

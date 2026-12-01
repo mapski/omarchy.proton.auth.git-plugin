@@ -4,9 +4,10 @@ Search and copy Proton Authenticator codes from the Omarchy bar. The plugin
 reads the official app’s local vault; Proton keeps account management and sync.
 It runs locally without a native build step or an additional system daemon.
 
-**1.2.1** fixes a startup exception caused by a temporary service being destroyed
-before its deferred initialization. Shared-service startup, local fallback and
-standalone demo now have real-component lifecycle regression coverage.
+**1.2.2** fixes clipped bottom cards in both densities,
+restores a short code-change fade that respects reduced motion, and protects
+new visibility choices from late preference replies. It also fixes `--no-enable`
+staging so an active legacy installation stays enabled.
 
 The 1.2 series also ensures newly committed local
 accounts refresh even when every code is hidden. This update also adds safe
@@ -16,10 +17,13 @@ local diagnostics export. Python remains the helper; Rust migration is deferred.
 Independent community plugin by mapski. Not affiliated with or endorsed by
 Proton AG. Review screenshots use public synthetic accounts only. No real account or code is shown.
 
-[Comfortable preview](docs/preview-1.2.0-comfortable.png) · [Compact preview](docs/preview-1.2.0-compact.png)
+![Comfortable panel with complete account cards and footer — synthetic demo accounts](docs/preview-1.2.2-comfortable.png)
+
+[Compact preview](docs/preview-1.2.2-compact.png) · [Full-size comfortable preview](docs/preview-1.2.2-comfortable.png)
 
 Both previews show the same three demo accounts with every card and the footer
-fully visible. Larger account lists scroll inside the panel.
+fully visible. Larger account lists scroll inside the panel; its initial height ends after a
+complete card whenever the output has room for one.
 
 ## Install and update
 
@@ -46,7 +50,7 @@ release. Follow the [update verification request](https://github.com/omacom/omar
 and check the exact verified snapshot on the
 [marketplace listing](https://plugins.omarchy.org/plugin.html?id=io.github.mapski.proton-authenticator).
 
-Requirements for 1.2.1: Omarchy **4.5 or newer** with the Quattro plugin API, the official desktop app,
+Requirements for the 1.2 series: Omarchy **4.5 or newer** with the Quattro plugin API, the official desktop app,
 Secret Service (`libsecret`, normally gnome-keyring), system Python 3 with
 `cryptography`, and `wl-clipboard` with `--sensitive` support (2.3 or newer).
 The helper uses `/usr/bin/python3 -E -s`: user-site packages and Python environment
@@ -99,7 +103,9 @@ preserves your Visible/Hidden choice. Lock, suspend, an unavailable session
 observer or explicit Pause still resume privately. Public lock-state polling
 continues while the plugin service is loaded, including while its panel is
 closed; vault list reads and WAL probes remain limited to open panels.
-Recent ordering is frozen while a panel is open.
+Recent ordering is frozen while a panel is open. Current-code changes use a
+short fade that follows system reduced-motion preferences; hiding a code is
+immediate.
 
 Copying recalculates the selected account’s code. With five seconds or less
 remaining it copies the **next** code and says “Next code copied”; that code
@@ -255,6 +261,6 @@ CI checks helper/manifest version agreement. Dependabot proposes weekly updates
 to the pinned GitHub Actions, test tools and disposable test container; runtime Python/crypto packages remain managed by
 the system package manager, so those security updates also need to be kept current.
 
-[Validation and compatibility](docs/validation-1.2.1.md) · [Release notes](docs/release-notes-1.2.1.md)
+[Validation and compatibility](docs/validation-1.2.2.md) · [Release notes](docs/release-notes-1.2.2.md) · [Published 1.2.1 validation](docs/validation-1.2.1.md)
 
 [Changelog](CHANGELOG.md) · [MIT license](LICENSE) © 2026 mapski.

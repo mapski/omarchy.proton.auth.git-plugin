@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.mapski.proton-authenticator",
   "name": "Proton Authenticator",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "author": "MP",
   "license": "MIT",
   "description": "Local Proton Authenticator codes with WAL-aware refresh, Unicode labels, timed reveals, native density and sort controls, and sensitive copying. No native build or runtime network requests.",

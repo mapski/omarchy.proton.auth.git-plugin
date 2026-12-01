@@ -28,8 +28,10 @@ pacman -Q quickshell qt6-base qt6-declarative python-cryptography sway
 PROTONAUTH_QML_TEST=1 node --test tests/startup.test.js
 PROTONAUTH_QML_TEST=1 node --test tests/refresh-integration.test.js
 PROTONAUTH_QML_TEST=1 node --test tests/privacy-reopen.test.js
+PROTONAUTH_QML_TEST=1 node --test tests/motion.test.js
 for density in comfortable compact; do
   PROTONAUTH_QML_TEST=1 PROTONAUTH_LAYOUT_DENSITY="$density" node --test tests/layout.test.js
+  PROTONAUTH_QML_TEST=1 PROTONAUTH_LAYOUT_DENSITY="$density" PROTONAUTH_LAYOUT_COUNT=6 PROTONAUTH_LAYOUT_FONT=16 node --test tests/layout.test.js
 done
 
 # Edge counts use a fully isolated session and synthetic model rows.

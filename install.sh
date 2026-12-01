@@ -22,7 +22,7 @@ STATE_DIR="$STATE_BASE/$PLUGIN_ID"
 INSTALL_ID_FILE="$STATE_DIR/install-id"
 
 # Files that make up the installed plugin (everything else is repo tooling).
-PAYLOAD=(manifest.json BarWidget.qml Panel.qml Service.qml SessionState.qml i18n/en.json Model.js ProtonAuthIcon.qml
+PAYLOAD=(manifest.json BarWidget.qml Panel.qml OtpText.qml Service.qml SessionState.qml i18n/en.json Model.js ProtonAuthIcon.qml
          bin/protonauth-list bin/protonauth_list.py bin/protonauth_clipboard.py assets/icon.svg
          LICENSE README.md CHANGELOG.md SECURITY.md)
 
@@ -312,20 +312,23 @@ if (( ENABLE )); then
   fi
 fi
 
-# Retire legacy installs (placement removed via Omarchy; folder backed up).
-for lid in "${LEGACY_IDS[@]}"; do
-  if in_bar "$lid" || omarchy plugin list --json 2>/dev/null | jq -e --arg id "$lid" 'any(.[]; .id == $id and .enabled)' >/dev/null; then
-    backup_shell_json
-    say "Disabling legacy widget $lid"
-    run omarchy plugin disable "$lid"
-  fi
-  if owned_plugin_dir "$PLUGINS_DIR/$lid" "$lid"; then
-    say "Backing up legacy folder -> $PLUGINS_DIR/.$lid.bak-$TS"
-    move_aside "$PLUGINS_DIR/$lid" "$PLUGINS_DIR/.$lid.bak-$TS"
-    run omarchy-shell shell rescanPlugins
-  elif [[ -e $PLUGINS_DIR/$lid || -L $PLUGINS_DIR/$lid ]]; then
-    warn "leaving $PLUGINS_DIR/$lid alone (not a plugin folder with id $lid)"
-  fi
-done
+# Only retire the old installation after enabling its replacement. A
+# --no-enable staging run must leave the active legacy widget intact.
+if (( ENABLE )); then
+  for lid in "${LEGACY_IDS[@]}"; do
+    if in_bar "$lid" || omarchy plugin list --json 2>/dev/null | jq -e --arg id "$lid" 'any(.[]; .id == $id and .enabled)' >/dev/null; then
+      backup_shell_json
+      say "Disabling legacy widget $lid"
+      run omarchy plugin disable "$lid"
+    fi
+    if owned_plugin_dir "$PLUGINS_DIR/$lid" "$lid"; then
+      say "Backing up legacy folder -> $PLUGINS_DIR/.$lid.bak-$TS"
+      move_aside "$PLUGINS_DIR/$lid" "$PLUGINS_DIR/.$lid.bak-$TS"
+      run omarchy-shell shell rescanPlugins
+    elif [[ -e $PLUGINS_DIR/$lid || -L $PLUGINS_DIR/$lid ]]; then
+      warn "leaving $PLUGINS_DIR/$lid alone (not a plugin folder with id $lid)"
+    fi
+  done
+fi
 
 say "Done. Helper self-test: $target/bin/protonauth-list --check"

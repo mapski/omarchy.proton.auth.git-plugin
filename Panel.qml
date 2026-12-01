@@ -252,9 +252,10 @@ Panel {
     function toggle(): void { root.toggle() }
     function refresh(): string { root.refresh(); return "ok" }
     // Safe runtime provenance only: never labels, IDs, codes or helper output.
-    function status(): string { return JSON.stringify({version:"1.2.1", opened:root.opened, privacy:root.privacy, demo:root.setting("demoMode", false) === true}) }
+    function status(): string { return JSON.stringify({version:"1.2.2", opened:root.opened, privacy:root.privacy, demo:root.setting("demoMode", false) === true}) }
   }
-  TextMetrics { id: nextCodeMetrics; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall; text: "8888 8888" }
+  TextMetrics { id: nextCodeMetrics; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall; font.bold:true; text: "8888 8888" }
+  TextMetrics { id: unsupportedMetrics; font: nextCodeMetrics.font; text: root.tr("account.unsupported") }
   ListModel { id: displayModel; dynamicRoles: true }
   KeyboardPanel {
     id: panel
@@ -264,8 +265,25 @@ Panel {
     open: root.opened
     focusTarget: searchInput
     contentWidth: panel.fittedContentWidth(Style.space(480))
-    contentHeight: panel.fittedContentHeight(header.implicitHeight + status.implicitHeight
-      + Math.min(column.implicitHeight, Style.space(340)) + footer.implicitHeight + Style.space(24), Style.space(520))
+    readonly property real chromeHeight: header.implicitHeight + status.implicitHeight
+      + footer.implicitHeight + Style.space(6) * 3
+    readonly property real listBudget: Math.max(0, Math.min(Style.space(340),
+      panel.fittedContentHeight(100000, Style.space(520)) - panel.verticalContentInset - chromeHeight))
+    readonly property real listHeight: {
+      // Keep the resting lower edge between cards, including when larger
+      // text or a smaller screen leaves less than the usual list budget.
+      var measured = column.implicitHeight
+      if (measured <= listBudget) return measured
+      var bottom = 0
+      for (var i = 0; i < cards.count; i++) {
+        var card = cards.itemAt(i)
+        if (!card || card.y + card.height > listBudget) break
+        bottom = card.y + card.height
+      }
+      // Extremely short outputs still allow scrolling through the first row.
+      return bottom || Math.min(measured, listBudget)
+    }
+    contentHeight: panel.fittedContentHeight(chromeHeight + listHeight, Style.space(520))
     Item {
       id: keyCatcher
       anchors.fill: parent
@@ -377,7 +395,7 @@ Panel {
               border.width:1; border.color:root.cursorActive && root.selectedId === modelData.id ? root.accent : Qt.rgba(root.foreground.r,root.foreground.g,root.foreground.b,0.1)
               Accessible.role:Accessible.Button
               Accessible.name:Model.boundedLabel(modelData.issuer) + ", " + Model.boundedLabel(modelData.account)
-              Accessible.description:root.tr(!shown.code ? "action.reveal" : "action.copy")
+              Accessible.description:root.tr(modelData.kind === "unsupported" ? "account.unsupported" : !shown.code ? "action.reveal" : "action.copy")
               Accessible.onPressAction:root.copyEntry(modelData)
               RowLayout {
                 id: cardContent
@@ -389,18 +407,20 @@ Panel {
                     textFormat:Text.PlainText; color:root.foreground; font.family:root.fontFamily; font.pixelSize:Style.font.body; font.bold:true; elide:Text.ElideRight }
                   Text { width:parent.width; text:String(modelData.account || ""); textFormat:Text.PlainText
                     color:root.dim; font.family:root.fontFamily; font.pixelSize:Style.font.caption; elide:Text.ElideRight; visible:text.length > 0 }
-                  Text { visible:!root.compact
-                    text:modelData.kind === "unsupported" ? root.tr("account.unsupported") : !shown.code ? "••• •••" : Model.formatCode(shown.code)
+                  OtpText { visible:!root.compact
+                    code:shown.code || ""; placeholder:modelData.kind === "unsupported" ? root.tr("account.unsupported") : "••• •••"
+                    animateChanges:root.opened && !root.paused
                     textFormat:Text.PlainText; color:remaining !== null && remaining <= 5 ? root.urgent : root.foreground
                     font.family:root.fontFamily; font.pixelSize:Style.font.subtitle; font.bold:true; LayoutMirroring.enabled:false; horizontalAlignment:Text.AlignLeft; Accessible.ignored:true }
                 }
                 Column {
-                  Layout.preferredWidth:Math.ceil(nextCodeMetrics.width); Layout.minimumWidth:Layout.preferredWidth
+                  Layout.preferredWidth:Math.ceil(Math.max(nextCodeMetrics.width, root.compact ? unsupportedMetrics.width : 0)); Layout.minimumWidth:Layout.preferredWidth
                   Layout.alignment:Qt.AlignVCenter; spacing:Style.space(2)
-                  Text {
+                  OtpText {
                     visible:root.compact
                     anchors.horizontalCenter:parent.horizontalCenter
-                    text:shown.code ? Model.formatCode(shown.code) : "••• •••"
+                    code:shown.code || ""; placeholder:modelData.kind === "unsupported" ? root.tr("account.unsupported") : "••• •••"
+                    animateChanges:root.opened && !root.paused
                     textFormat:Text.PlainText; color:root.foreground; font.family:root.fontFamily; font.pixelSize:Style.font.bodySmall; font.bold:true
                     LayoutMirroring.enabled:false; horizontalAlignment:Text.AlignLeft; Accessible.ignored:true
                   }

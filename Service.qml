@@ -131,12 +131,12 @@ Item {
         entries = Model.hiddenEntries(entries, "")
       } else if (owners.length && (!wasOk || previousMtime !== vaultMtime || reply.sourceRevision !== sourceRevision)) refresh(false, true)
     } else if ((call.kind === "prefs-get" || call.kind === "prefs-set") && call.prefsEpoch === prefsEpoch) {
-      if (reply.ok && reply.prefs && (call.kind === "prefs-get" || call.prefsRevision === prefsRevision)) {
+      if (reply.ok && reply.prefs && call.prefsRevision === prefsRevision) {
         prefsError = ""
         prefsLoaded = true
         prefs = Model.normalizePrefs(reply.prefs)
         if (owners.length) refresh()
-      } else if (!reply.ok && (call.kind === "prefs-get" || call.prefsRevision === prefsRevision)) {
+      } else if (!reply.ok && call.prefsRevision === prefsRevision) {
         prefsError = prefsLoaded ? "prefs.saveFailed" : "prefs.unavailable"
       }
     } else if (call.kind === "diagnostics") {
