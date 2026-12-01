@@ -71,7 +71,14 @@ Panel {
   }
   Loader {
     id: localService
-    active: !root.sharedService
+    // The host assigns bar after loading the panel. Wait for that assignment
+    // before choosing a local fallback; standalone demo remains supported.
+    active: {
+      var hostBar = root.bar
+      if (!hostBar) return root.setting("demoMode", false) === true
+      var hostShell = hostBar.shell
+      return !(hostShell && typeof hostShell.serviceFor === "function" && hostShell.serviceFor(root.pluginId))
+    }
     sourceComponent: Component { Service { settings: root.settings } }
     onLoaded: if (root.opened) item.panelOpened(root, root.settings)
   }
@@ -245,7 +252,7 @@ Panel {
     function toggle(): void { root.toggle() }
     function refresh(): string { root.refresh(); return "ok" }
     // Safe runtime provenance only: never labels, IDs, codes or helper output.
-    function status(): string { return JSON.stringify({version:"1.2.0", opened:root.opened, privacy:root.privacy, demo:root.setting("demoMode", false) === true}) }
+    function status(): string { return JSON.stringify({version:"1.2.1", opened:root.opened, privacy:root.privacy, demo:root.setting("demoMode", false) === true}) }
   }
   TextMetrics { id: nextCodeMetrics; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall; text: "8888 8888" }
   ListModel { id: displayModel; dynamicRoles: true }

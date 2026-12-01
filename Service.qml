@@ -282,10 +282,15 @@ Item {
     if (!demoMode) request(["--prefs-get"], "prefs-get", "", "")
     if (owners.length) refresh()
   }
-  Component.onCompleted: Qt.callLater(function() {
-    if (demoMode) { prefsLoaded = true; check() }
-    else { request(["--prefs-get"], "prefs-get", "", ""); check() }
-  })
+  // Deferred startup belongs to this service and ends with its lifetime.
+  Timer {
+    interval: 0
+    running: true
+    onTriggered: {
+      if (root.demoMode) { root.prefsLoaded = true; root.check() }
+      else { root.request(["--prefs-get"], "prefs-get", "", ""); root.check() }
+    }
+  }
   SessionState {
     // Closing a view is not a session transition. Keep the public lock
     // observer alive so normal reopen preserves the user's privacy choice,

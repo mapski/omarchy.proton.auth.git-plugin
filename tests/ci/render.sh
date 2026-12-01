@@ -25,6 +25,7 @@ for _ in $(seq 1 100); do
 done
 [[ -n ${WAYLAND_DISPLAY:-} ]] || { cat "$XDG_RUNTIME_DIR/sway.log"; exit 1; }
 pacman -Q quickshell qt6-base qt6-declarative python-cryptography sway
+PROTONAUTH_QML_TEST=1 node --test tests/startup.test.js
 PROTONAUTH_QML_TEST=1 node --test tests/refresh-integration.test.js
 PROTONAUTH_QML_TEST=1 node --test tests/privacy-reopen.test.js
 for density in comfortable compact; do

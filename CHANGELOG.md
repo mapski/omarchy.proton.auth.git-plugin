@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-11-30
+
+- Fix the startup `Service.qml` TypeError when the bar assigns its shared service after creating the panel. Wait for host assignment before creating a local fallback, while preserving standalone demo mode.
+- Bind deferred service initialization to an owned one-shot timer so destroying a service cancels its pending startup.
+- Add real Panel, BarWidget, fallback, demo, late-service and immediate-destruction regressions to both rendered CI profiles.
+- Document a supported shell restart after updating and distinguish mutable upstream installation from exact-commit marketplace verification.
+
+The 1.2.0 preview artwork and runtime dependencies are unchanged. Marketplace verification remains a separate exact-commit review.
+
 ## [1.2.0] - 2026-11-29
 
 - Fix stale account lists after WAL-only additions, edits and deletions. Add metadata probes, bounded coalescing, a full-read fallback and visible Refresh/Ctrl+R.

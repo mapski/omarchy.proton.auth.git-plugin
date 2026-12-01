@@ -4,7 +4,11 @@ Search and copy Proton Authenticator codes from the Omarchy bar. The plugin
 reads the official app’s local vault; Proton keeps account management and sync.
 It runs locally without a native build step or an additional system daemon.
 
-**1.2.0.** Newly committed local
+**1.2.1** fixes a startup exception caused by a temporary service being destroyed
+before its deferred initialization. Shared-service startup, local fallback and
+standalone demo now have real-component lifecycle regression coverage.
+
+The 1.2 series also ensures newly committed local
 accounts refresh even when every code is hidden. This update also adds safe
 Unicode labels, timed reveals, Pause & hide, density and sort controls, and
 local diagnostics export. Python remains the helper; Rust migration is deferred.
@@ -33,13 +37,16 @@ vault. Password-backed and insecure fallback key storage are not supported.
 omarchy plugin update io.github.mapski.proton-authenticator
 ```
 
-No compiler or post-update build is needed. These commands install the current
-published GitHub version. Marketplace verification tracks an exact commit
-separately from the GitHub release. The [1.1.0 verification request](https://github.com/omacom/omarchy-plugin-marketplace/issues/12765)
-does not cover 1.2.0; check the exact verified snapshot on the
+No compiler or post-update build is needed. These commands install mutable
+upstream HEAD, which may differ from a release or verified snapshot. After an
+update, run `omarchy restart shell` to start the installed service code afresh;
+the supported restart refuses to interrupt an active session lock.
+Marketplace verification tracks an exact commit separately from the GitHub
+release. Follow the [update verification request](https://github.com/omacom/omarchy-plugin-marketplace/issues/16190)
+and check the exact verified snapshot on the
 [marketplace listing](https://plugins.omarchy.org/plugin.html?id=io.github.mapski.proton-authenticator).
 
-Requirements for 1.2.0: Omarchy **4.5 or newer** with the Quattro plugin API, the official desktop app,
+Requirements for 1.2.1: Omarchy **4.5 or newer** with the Quattro plugin API, the official desktop app,
 Secret Service (`libsecret`, normally gnome-keyring), system Python 3 with
 `cryptography`, and `wl-clipboard` with `--sensitive` support (2.3 or newer).
 The helper uses `/usr/bin/python3 -E -s`: user-site packages and Python environment
@@ -248,6 +255,6 @@ CI checks helper/manifest version agreement. Dependabot proposes weekly updates
 to the pinned GitHub Actions, test tools and disposable test container; runtime Python/crypto packages remain managed by
 the system package manager, so those security updates also need to be kept current.
 
-[Candidate validation and compatibility](docs/validation-1.2.0.md) · [Release notes](docs/release-notes-1.2.0.md)
+[Validation and compatibility](docs/validation-1.2.1.md) · [Release notes](docs/release-notes-1.2.1.md)
 
 [Changelog](CHANGELOG.md) · [MIT license](LICENSE) © 2026 mapski.

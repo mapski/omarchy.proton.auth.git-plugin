@@ -6,7 +6,7 @@ Marketplace verification is not a security audit or certification.
 
 ## Supported version
 
-Security fixes target **1.2.0**, the current stable release. Keep the official app and system runtime dependencies
+Security fixes target **1.2.1**, the current stable release. Keep the official app and system runtime dependencies
 updated as well.
 
 ## Reporting
