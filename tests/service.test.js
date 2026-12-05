@@ -10,17 +10,19 @@ const Model = new Function(modelSource + '; return {parseList,hiddenEntries,norm
 function service() {
   const root = {settings:{},demoMode:false,helperPath:'/fixture/bin/protonauth-list',ok:false,entries:[],error:null,updatedAt:'',now:0,vaultMtime:0,sourceRevision:'',lastReadAt:'',lastReadMs:0,refreshDueAt:0,refreshState:'idle',refreshing:false,prefs:Model.normalizePrefs({}),prefsLoaded:true,sessionState:'unlocked',paused:false,pauseReason:'',revealUntil:0,lastTickMs:Date.now(),prefsError:'',revealId:'',revealOwner:null,prefsRevision:0,prefsEpoch:0,owners:[{}],generation:0,requestSerial:0,pending:[],current:null,_out:'',_timedOut:false,_oversized:false,_started:true,copyEvents:[]};
   const process = {running:false,command:[],stdinEnabled:false};
+  const clipboard = {running:false,command:[],stdinEnabled:false};
+  root.activeCopy = null; root.queuedCopy = null;
   const deferred = [];
   const Qt = {callLater:fn=>deferred.push(fn)};
   root.copyFinished = (...args)=>root.copyEvents.push(args);
   // Methods use two-space closing braces; inner blocks are indented farther.
   for (const match of source.matchAll(/^  function (\w+)\(([^)]*)\) \{([^\n]*\}|[\s\S]*?\n  \})/gm)) {
     const name = match[1], body = match[3].replace(/\}\s*$/, '');
-    root[name] = new Function('Model','root','listProcess','Qt',...match[2].split(',').map(x=>x.trim()).filter(Boolean),'with(root){'+body+'}').bind(null,Model,root,process,Qt);
+    root[name] = new Function('Model','root','listProcess','clipboardProcess','Qt',...match[2].split(',').map(x=>x.trim()).filter(Boolean),'with(root){'+body+'}').bind(null,Model,root,process,clipboard,Qt);
   }
   const modeBody=source.match(/onDemoModeChanged:\s*\{([\s\S]*?)\n  \}/)[1];
-  const modeChanged=new Function('Model','root','listProcess','Qt','with(root){'+modeBody+'}').bind(null,Model,root,process,Qt);
-  return {root,process,deferred,modeChanged};
+  const modeChanged=new Function('Model','root','listProcess','clipboardProcess','Qt','with(root){'+modeBody+'}').bind(null,Model,root,process,clipboard,Qt);
+  return {root,process,clipboard,deferred,modeChanged};
 }
 const row = {id:'fixture-A',issuer:'Fixture',account:'test@example.invalid',kind:'totp',code:'123456',nextCode:'654321',remaining:24,period:30,digits:6};
 function reply(root,kind,extra={}) {
@@ -114,7 +116,9 @@ test('background probes and code reads never build an unbounded queue',()=>{
   for(let n=0;n<50;n++){root.probe();root.refresh();}
   assert.equal(root.pending.filter(p=>p.kind==='probe').length,1);
   assert.equal(root.pending.filter(p=>p.kind==='codes').length,1);
-  root.copy(row.id,20,root.owners[0]);assert.equal(root.pending[0].kind,'copy');
+  root.copy(row.id,20,root.owners[0]);
+  assert.equal(root.activeCopy.accountId,row.id);
+  assert.equal(root.pending.filter(p=>p.kind==='probe').length,1);
 });
 test('fallback refresh is scheduled at 15 seconds, including a fully hidden list',()=>{
   const {root}=service();root.lastReadMs=Date.now()-15001;root.poll();
@@ -123,13 +127,23 @@ test('fallback refresh is scheduled at 15 seconds, including a fully hidden list
   assert.equal(root.pending.length,0);
 });
 
-test('pause cancels sensitive work and rejects late copy acknowledgments',()=>{
- const {root,process}=service();root.entries=[row];root.revealId=row.id;reply(root,'copy');process.running=true;
- root.pending=[{kind:'codes'},{kind:'copy'},{kind:'prefs-set'}];root.pauseSensitive('manual');
- assert.deepEqual(root.entries,[]);assert.equal(root.revealId,'');assert.equal(process.running,false);
- assert.deepEqual(root.pending.map(p=>p.kind),['prefs-set']);
- root._out=JSON.stringify({ok:true,entries:[],copy:{id:row.id},error:null});root.finish();
- assert.equal(root.copyEvents.length,0);assert.equal(root.refreshState,'paused');
+test('pause and detected lock close the clipboard lifetime pipe and ignore canceled completion',()=>{
+ for (const reason of ['manual','locked','unknown']) {
+  for (const acknowledged of [false,true]) {
+   const {root,clipboard}=service(), owner=root.owners[0];
+   assert.equal(root.copy(row.id,20,owner),true);
+   assert.equal(clipboard.stdinEnabled,true);
+   const ack=JSON.stringify({ok:true,entries:[],copy:{id:row.id,usedNext:false},error:null});
+   if (acknowledged) root.clipboardReply(ack);
+   if (reason==='manual') root.pauseSensitive('manual'); else root.applySessionState(reason);
+   assert.equal(clipboard.running,false);
+   assert.equal(clipboard.stdinEnabled,false);
+   assert.equal(root.activeCopy,null);
+   assert.equal(root.queuedCopy,null);
+   root.clipboardReply(ack);
+   assert.equal(root.copyEvents.length,Number(acknowledged));
+  }
+ }
 });
 test('unknown or locked session prevents code/copy dispatch; resume starts private',()=>{
  const {root}=service();root.applySessionState('unknown');root.refresh();root.copy(row.id,20,root.owners[0]);
@@ -153,7 +167,7 @@ test('resume clock gap fails closed before accepting another sensitive request',
 });
 
 test('helper completion before the resume timer cannot publish codes or copy success',()=>{
- for (const kind of ['codes','copy']) {
+ for (const kind of ['codes']) {
    const {root}=service();root.prefs.privacy=false;root.entries=[row];reply(root,kind);
    root.lastTickMs=Date.now()-10000;root.finish();
    assert.equal(root.sessionState,'unknown');assert.equal(root.paused,true);
@@ -161,7 +175,7 @@ test('helper completion before the resume timer cannot publish codes or copy suc
  }
 });
 test('queued dispatch before the resume timer drops sensitive work',()=>{
- for (const kind of ['codes','copy']) {
+ for (const kind of ['codes']) {
    const {root,process}=service();root.pending=[{kind,args:[],generation:root.generation,input:''}];
    root.lastTickMs=Date.now()-10000;root.dispatch();
    assert.equal(root.sessionState,'unknown');assert.equal(root.current,null);
@@ -191,7 +205,7 @@ test('automatic privacy cancellation clears panel busy feedback and permits a ne
    root.current=null;process.running=false;root.applySessionState('unlocked');
    root.current=null;process.running=false;root.pending=[];
    root.revealOwner=panel;root.revealId=row.id;root.revealUntil=Date.now()+30000;panel.localRevealId=row.id;
-   copy(row);assert.equal(root.current.kind,'copy');assert.equal(panel.copyingId,row.id);
+   copy(row);assert.equal(root.activeCopy.accountId,row.id);assert.equal(panel.copyingId,row.id);
  }
 });
 
@@ -220,9 +234,10 @@ test('an ordinary copy uses the helper without revealing, and accepts only a cod
    root.entries=Model.hiddenEntries([row],"");
    assert.equal(root.copy(row.id,20,owner),true);
    assert.equal(root.revealId,"");
-   assert.ok(root.current.args.includes("--copy"));
-   assert.ok(!root.current.args.includes("--reveal"));
-   process.running=false;root._started=true;root._out=JSON.stringify(replyPayload);root.finish();
+   assert.ok(root.activeCopy.args.includes("--copy"));
+   assert.ok(root.activeCopy.args.includes("--copy-lease"));
+   assert.ok(!root.activeCopy.args.includes("--reveal"));
+   root.clipboardReply(JSON.stringify(replyPayload));
    assert.ok(root.entries.every(r=>r.code===null && r.nextCode===null));
    assert.equal(root.copyEvents[0][3],owner);
    return root.copyEvents[0].slice(0,3);
@@ -248,21 +263,29 @@ test('closing the copying panel invalidates its queued copy and acknowledgement 
  root.owners.push(other);root.refresh();
  assert.equal(root.copy(row.id,20,owner),true);
  root.panelClosed(owner);
- assert.ok(!root.pending.some(p=>p.kind==='copy'));
- reply(root,'copy',{owner});
- process.running=false;
- root._out=JSON.stringify({ok:true,entries:[],copy:{id:row.id,usedNext:false},error:null});
- root.finish();
+ assert.equal(root.queuedCopy,null);
+ assert.equal(root.activeCopy,null);
+ root.clipboardReply(JSON.stringify({ok:true,entries:[],copy:{id:row.id,usedNext:false},error:null}));
  assert.deepEqual(root.copyEvents,[]);
 });
 
 test('another panel cannot start a second copy or receive the first panel’s success',()=>{
- const {root,process}=service(), a=root.owners[0], b={};
+ const {root}=service(), a=root.owners[0], b={};
  root.owners.push(b);
  assert.equal(root.copy(row.id,20,a),true);
  assert.equal(root.copy(row.id,20,b),false);
- process.running=false;root._started=true;
- root._out=JSON.stringify({ok:true,entries:[],error:null,copy:{id:row.id,usedNext:false,clearAfter:20}});
- root.finish();
+ root.clipboardReply(JSON.stringify({ok:true,entries:[],error:null,copy:{id:row.id,usedNext:false,clearAfter:20}}));
  assert.deepEqual(root.copyEvents,[[row.id,true,false,a]]);
+});
+
+test('normal close keeps a completed copy available, but a later lock closes its ownership pipe',()=>{
+ const {root,clipboard}=service(), owner=root.owners[0];
+ assert.equal(root.copy(row.id,20,owner),true);
+ root.clipboardReply(JSON.stringify({ok:true,entries:[],copy:{id:row.id,usedNext:false},error:null}));
+ root.panelClosed(owner);
+ assert.equal(clipboard.running,true);
+ assert.equal(clipboard.stdinEnabled,true);
+ root.applySessionState("locked");
+ assert.equal(clipboard.running,false);
+ assert.equal(clipboard.stdinEnabled,false);
 });

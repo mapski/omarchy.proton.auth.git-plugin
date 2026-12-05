@@ -49,20 +49,18 @@ Item {
   property bool _timedOut: false
   property bool _oversized: false
   property bool _started: false
+  property var activeCopy: null
+  property var queuedCopy: null
   signal copyFinished(string accountId, bool success, bool usedNext, var owner)
   signal diagnosticsFinished(bool success)
 
   function modeArgs(args) { return demoMode ? args.concat(["--demo"]) : args }
-  function request(args, kind, input, accountId, owner) {
-    var call = { args: args, kind: kind, input: input || "", accountId: accountId || "", owner: owner || null,
+  function request(args, kind, input) {
+    var call = { args: args, kind: kind, input: input || "",
                  generation: generation, serial: requestSerial, prefsRevision: prefsRevision, prefsEpoch: prefsEpoch }
-    // One pending request per kind; user actions precede background probes.
+    // One pending request per kind.
     pending = pending.filter(p => p.kind !== kind)
-    if (kind === "copy") pending = [call].concat(pending)
-    else if (kind === "codes") {
-      var copies = pending.filter(p => p.kind === "copy")
-      pending = copies.concat([call], pending.filter(p => p.kind !== "copy"))
-    } else pending = pending.concat([call])
+    pending = pending.concat([call])
     dispatch()
   }
   function dispatch() {
@@ -72,10 +70,9 @@ Item {
     if (current || listProcess.running || pending.length === 0) return
     var next = pending[0]
     pending = pending.slice(1)
-    if ((next.kind === "codes" || next.kind === "copy") && (paused || sessionState !== "unlocked" || next.generation !== generation || owners.length === 0)) {
+    if (next.kind === "codes" && (paused || sessionState !== "unlocked" || next.generation !== generation || owners.length === 0)) {
       dispatch(); return
     }
-    if (next.kind === "copy" && owners.indexOf(next.owner) < 0) { dispatch(); return }
     current = next
     _out = ""; _timedOut = false; _oversized = false; _started = false
     refreshing = next.kind === "codes"
@@ -145,11 +142,6 @@ Item {
       }
     } else if (call.kind === "diagnostics") {
       diagnosticsFinished(reply.ok === true && reply.diagnosticsExported === true)
-    } else if (call.kind === "copy" && fresh && !paused && owners.indexOf(call.owner) >= 0) {
-      var copied = reply.ok === true && reply.entries.length === 0 && !!reply.copy &&
-        reply.copy.id === call.accountId && typeof reply.copy.usedNext === "boolean"
-      copyFinished(call.accountId, copied, copied && reply.copy.usedNext, call.owner)
-      if (copied) editPrefs("recent", call.accountId)
     }
     if (paused) refreshState = "paused"
     Qt.callLater(dispatch)
@@ -161,13 +153,11 @@ Item {
   }
   function panelClosed(owner) {
     owners = owners.filter(o => o !== owner)
+    cancelCopy(true, owner)
     if (owners.length === 0) forget()
     else if (revealOwner === owner) {
       hideReveal()
       refresh()
-    } else {
-      pending = pending.filter(p => p.kind !== "copy" || p.owner !== owner)
-      if (current && current.kind === "copy" && current.owner === owner) listProcess.running = false
     }
   }
   function forget() {
@@ -180,10 +170,12 @@ Item {
     _out = ""
     refreshDueAt = 0
     refreshState = "idle"
-    pending = pending.filter(p => p.kind !== "codes" && p.kind !== "copy" && p.kind !== "probe")
-    if (current && (current.kind === "codes" || current.kind === "copy")) listProcess.running = false
+    pending = pending.filter(p => p.kind !== "codes" && p.kind !== "probe")
+    cancelCopy(true)
+    if (current && current.kind === "codes") listProcess.running = false
   }
   function pauseSensitive(reason) {
+    cancelCopy(false)
     forget()
     paused = true
     if (pauseReason !== "manual" || reason === "manual") pauseReason = reason || "session"
@@ -199,6 +191,7 @@ Item {
   function applySessionState(state) {
     sessionState = state === "unlocked" || state === "locked" ? state : "unknown"
     if (sessionState !== "unlocked") {
+      cancelCopy(false)
       if (!paused || entries.length) pauseSensitive("session")
     } else if (paused && pauseReason !== "manual") resumeSensitive()
   }
@@ -207,8 +200,9 @@ Item {
     revealId = ""; revealOwner = null; revealUntil = 0
     entries = Model.hiddenEntries(entries, "")
     _out = ""
-    pending = pending.filter(p => p.kind !== "codes" && p.kind !== "copy")
-    if (current && (current.kind === "codes" || current.kind === "copy")) listProcess.running = false
+    pending = pending.filter(p => p.kind !== "codes")
+    cancelCopy(true)
+    if (current && current.kind === "codes") listProcess.running = false
   }
   function tick() {
     var time = Date.now()
@@ -256,12 +250,54 @@ Item {
     tick()
     if (!Model.validId(accountId) || !owner || owners.indexOf(owner) < 0 ||
         paused || sessionState !== "unlocked") return false
-    if ((current && current.kind === "copy") || pending.some(p => p.kind === "copy")) return false
+    if (queuedCopy || (activeCopy && !activeCopy.reported)) return false
     if (revealId) hideReveal()
-    // The helper computes and writes the code directly to its timed owner.
-    // Neither this request nor its permitted acknowledgement contains digits.
-    request(modeArgs(["--copy", accountId, "--clear-after", String(clearAfter)]), "copy", "", accountId, owner)
+    cancelCopy(false)
+    queuedCopy = {accountId:accountId, owner:owner, generation:generation, reported:false, owned:false,
+                  args:modeArgs(["--copy", accountId, "--clear-after", String(clearAfter), "--copy-lease"])}
+    dispatchCopy()
     return true
+  }
+  function canCompleteCopy(call) {
+    return call && call.generation === generation && !paused && sessionState === "unlocked" &&
+      owners.indexOf(call.owner) >= 0
+  }
+  function cancelCopy(pendingOnly, owner) {
+    if (queuedCopy && (!owner || queuedCopy.owner === owner)) queuedCopy = null
+    if (activeCopy && (!owner || activeCopy.owner === owner) && (!pendingOnly || !activeCopy.owned)) {
+      activeCopy = null
+      clipboardProcess.stdinEnabled = false
+      clipboardProcess.running = false
+    }
+  }
+  function dispatchCopy() {
+    if (!queuedCopy || clipboardProcess.running || activeCopy) return
+    var call = queuedCopy
+    queuedCopy = null
+    if (!canCompleteCopy(call)) return
+    activeCopy = call
+    clipboardProcess.command = [helperPath].concat(call.args)
+    clipboardProcess.stdinEnabled = true  // Lifetime only. The UI never writes OTP data.
+    clipboardProcess.running = true
+  }
+  function clipboardReply(raw) {
+    tick()
+    var call = activeCopy
+    if (!canCompleteCopy(call) || call.reported) return
+    var reply = raw.length <= 4096 ? Model.parseList(raw) : {ok:false}
+    var copied = reply.ok === true && reply.entries.length === 0 && !!reply.copy &&
+      reply.copy.id === call.accountId && typeof reply.copy.usedNext === "boolean"
+    activeCopy = Object.assign({}, call, {reported:true, owned:copied})
+    copyFinished(call.accountId, copied, copied && reply.copy.usedNext, call.owner)
+    if (copied) editPrefs("recent", call.accountId)
+    else cancelCopy(false)
+  }
+  function clipboardExited() {
+    if (clipboardProcess.running) return
+    var call = activeCopy
+    activeCopy = null
+    if (canCompleteCopy(call) && !call.reported) copyFinished(call.accountId, false, false, call.owner)
+    Qt.callLater(dispatchCopy)
   }
   function editPrefs(operation, value) {
     // Never overwrite unread preferences after a failed initial read.
@@ -284,6 +320,7 @@ Item {
   }
   onDemoModeChanged: {
     prefsEpoch++
+    cancelCopy(false)
     forget()
     pending = []
     prefsError = ""
@@ -311,6 +348,19 @@ Item {
     active: !root.demoMode
     onStateChanged: if (!root.demoMode) root.applySessionState(state)
     onChecked: if (!root.demoMode) root.applySessionState(state)
+  }
+  Process {
+    id: clipboardProcess
+    running: false
+    command: []
+    stdout: SplitParser { onRead: function(data) { root.clipboardReply(data) } }
+    onExited: root.clipboardExited()
+    onRunningChanged: if (!running) Qt.callLater(root.clipboardExited)
+  }
+  Timer {
+    interval: 30000
+    running: clipboardProcess.running && root.activeCopy !== null && !root.activeCopy.reported
+    onTriggered: root.clipboardReply("")
   }
   Process {
     id: listProcess

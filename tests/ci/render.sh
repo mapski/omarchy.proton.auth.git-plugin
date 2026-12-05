@@ -30,6 +30,7 @@ PROTONAUTH_QML_TEST=1 node --test tests/refresh-integration.test.js
 PROTONAUTH_QML_TEST=1 node --test tests/privacy-reopen.test.js
 PROTONAUTH_QML_TEST=1 node --test tests/motion.test.js
 PROTONAUTH_QML_TEST=1 node --test tests/copy-only.test.js
+PROTONAUTH_QML_TEST=1 node --test tests/clipboard-cancel.test.js
 PROTONAUTH_QML_TEST=1 node --test tests/guided-setup.test.js
 for density in comfortable compact; do
   PROTONAUTH_QML_TEST=1 PROTONAUTH_LAYOUT_DENSITY="$density" node --test tests/layout.test.js

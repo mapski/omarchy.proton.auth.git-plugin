@@ -190,11 +190,26 @@ class Preferences(unittest.TestCase):
                 h.prefs_get()
 
 class Copy(unittest.TestCase):
+    def test_unavailable_lock_state_never_starts_clipboard_owner(self):
+        with patch.object(h, 'run_bounded', return_value=(0, b'unknown')), \
+                patch.object(h.subprocess, 'Popen', side_effect=AssertionError('unexpected owner')) as spawn, \
+                self.assertRaises(h.Err):
+            h.clipboard_copy('287082', 12)
+        spawn.assert_not_called()
+
+    def test_lock_before_handoff_stops_child_without_delivering_code(self):
+        with patch.object(h, 'clipboard_unlocked', side_effect=[True, False]), \
+                patch.object(h.subprocess, 'Popen') as spawn, self.assertRaises(h.Err):
+            spawn.return_value.poll.return_value = None
+            h.clipboard_copy('287082', 12)
+        spawn.return_value.stdin.write.assert_not_called()
+        spawn.return_value.terminate.assert_called_once_with()
+
     def test_copy_recomputes_uses_next_at_five_seconds_and_returns_no_code(self):
         for now, expected, used_next in ((54, '287082', False), (55, '359152', True), (59, '359152', True)):
             with vault([item()]), patch.object(h.time, 'time', return_value=now), patch.object(h, 'clipboard_copy') as sink:
                 result = h.copy_entry('fixture-1', clear_after=12)
-                sink.assert_called_once_with(expected, 12)
+                sink.assert_called_once_with(expected, 12, demo_mode=False, ready=None, lease=None)
                 self.assertEqual(result['copy']['usedNext'], used_next)
                 self.assertEqual(result['copy']['id'], 'fixture-1')
                 self.assertEqual(result['entries'], [])
@@ -213,11 +228,21 @@ class Copy(unittest.TestCase):
         with vault([item(), item(id='fixture-2')]), patch.object(h.time, 'time', side_effect=lambda: clock['now']), patch.object(h, 'decode_ssv', side_effect=delayed_decode), patch.object(h, 'clipboard_copy') as sink:
             result = h.copy_entry('fixture-1', clear_after=12)
         # Public RFC code for step2, generated after the delayed second row.
-        sink.assert_called_once_with('359152', 12)
+        sink.assert_called_once_with('359152', 12, demo_mode=False, ready=None, lease=None)
         self.assertFalse(result['copy']['usedNext'])
         self.assertEqual(result['entries'], [])
         self.assertNotIn('359152', json.dumps(result))
 
+    def test_closed_lifetime_pipe_refuses_an_owner_even_in_demo(self):
+        read, write = os.pipe()
+        os.close(write)
+        try:
+            with patch.object(h.subprocess, 'Popen', side_effect=AssertionError('unexpected owner')) as spawn, \
+                    self.assertRaises(h.Err):
+                h.clipboard_copy('287082', 12, demo_mode=True, lease=read)
+            spawn.assert_not_called()
+        finally:
+            os.close(read)
     def test_unsupported_copy_does_not_write(self):
         with vault([item(kind='Hotp')]), patch.object(h, 'clipboard_copy') as sink, self.assertRaises(h.Err):
             h.copy_entry('fixture-1', clear_after=12)

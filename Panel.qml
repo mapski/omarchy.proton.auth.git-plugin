@@ -288,7 +288,7 @@ Panel {
     function toggle(): void { root.toggle() }
     function refresh(): string { root.refresh(); return "ok" }
     // Safe runtime provenance only: never labels, IDs, codes or helper output.
-    function status(): string { return JSON.stringify({version:"2.0.0", opened:root.opened, privacy:!root.revealing, demo:root.setting("demoMode", false) === true}) }
+    function status(): string { return JSON.stringify({version:"2.0.1", opened:root.opened, privacy:!root.revealing, demo:root.setting("demoMode", false) === true}) }
   }
   TextMetrics { id: nextCodeMetrics; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall; font.bold:true; text: "8888 8888" }
   TextMetrics { id: unsupportedMetrics; font: nextCodeMetrics.font; text: root.tr("account.unsupported") }

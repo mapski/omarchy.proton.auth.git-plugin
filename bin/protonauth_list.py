@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 
 try:
     from cryptography.exceptions import InvalidTag
@@ -942,45 +942,79 @@ def export_diagnostics(value: dict) -> dict:
     return success(diagnosticsExported=True)
 
 
-def clipboard_copy(code: str, clear_after: int) -> None:
-    script = Path(__file__).with_name("protonauth_clipboard.py")
-    proc = subprocess.Popen(["/usr/bin/python3", "-E", "-s", str(script), str(clear_after)],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            start_new_session=True, env=safe_env())
-    acknowledged = False
+def clipboard_unlocked() -> bool:
     try:
-        assert proc.stdin is not None and proc.stdout is not None
+        rc, output = run_bounded(["/usr/share/omarchy/bin/omarchy-shell", "lock", "isLocked"], 16, 0.75)
+        return rc == 0 and output in (b"false", b"false\n")
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def clipboard_copy(code: str, clear_after: int, *, demo_mode: bool = False, ready=None, lease=None) -> None:
+    # The selection stays under this helper's lifetime, not a detached session.
+    # The child arms a parent-death guard even if this helper cannot run finally.
+    if not re.fullmatch(r"(?:[0-9]{6,8}|[23456789BCDFGHJKMNPQRTVWXY]{5})", code):
+        raise Err("CLIPBOARD_FAILED", "invalid clipboard code")
+
+    def authorized():
+        if lease is not None:
+            with selectors.DefaultSelector() as selector:
+                selector.register(lease, selectors.EVENT_READ)
+                if selector.select(0):  # EOF, or any unexpected input, revokes this copy.
+                    return False
+        return demo_mode or clipboard_unlocked()
+
+    if not authorized():
+        raise Err("KEYRING_LOCKED", "clipboard copy requires an unlocked session")
+    script = Path(__file__).with_name("protonauth_clipboard.py")
+    proc = None
+    try:
+        proc = subprocess.Popen(["/usr/bin/python3", "-E", "-s", str(script), str(os.getpid())],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, env=safe_env())
+        assert proc.stdin is not None
+        if not authorized():
+            raise Err("KEYRING_LOCKED", "clipboard copy requires an unlocked session")
         proc.stdin.write(code.encode("ascii"))
         proc.stdin.close()
-        with selectors.DefaultSelector() as selector:
-            selector.register(proc.stdout, selectors.EVENT_READ)
-            if not selector.select(3):
-                raise Err("CLIPBOARD_FAILED", "clipboard owner did not acknowledge startup")
-            ack = os.read(proc.stdout.fileno(), 64)
-        if ack != b"ready\n":
-            raise Err("CLIPBOARD_FAILED", "clipboard owner could not start")
-        acknowledged = True
+        del code
+        expiry = time.monotonic() + clear_after
+        try:
+            if proc.wait(timeout=0.25) != 0:
+                raise Err("CLIPBOARD_FAILED", "clipboard owner could not start")
+        except subprocess.TimeoutExpired:
+            pass
+        if not authorized():
+            raise Err("KEYRING_LOCKED", "clipboard copy requires an unlocked session")
+        if ready is not None:
+            ready()
+        while proc.poll() is None:
+            remaining = expiry - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                proc.wait(timeout=remaining if demo_mode and lease is None else min(remaining, 0.5))
+            except subprocess.TimeoutExpired:
+                if not authorized():
+                    break
     except (OSError, ValueError) as exc:
         raise Err("CLIPBOARD_FAILED", "clipboard owner could not start") from exc
     finally:
-        if not acknowledged:
-            # The child has a private session; never target another owner.
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                proc.wait(timeout=1)
-            except subprocess.TimeoutExpired:
+        if proc is not None:
+            if proc.poll() is None:
                 with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait(timeout=1)
-        if proc.stdin and not proc.stdin.closed:
-            proc.stdin.close()
-        if proc.stdout:
-            proc.stdout.close()
-    # Do not wait: the detached owner deliberately lives past this helper.
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
+            if proc.stdin and not proc.stdin.closed:
+                with contextlib.suppress(OSError):
+                    proc.stdin.close()
 
 
-def copy_entry(entry_id: str, clear_after: int = 20, demo_mode=False) -> dict:
+def copy_entry(entry_id: str, clear_after: int = 20, demo_mode=False, ready=None, lease=None) -> dict:
     if type(clear_after) is not int or not 1 <= clear_after <= 600:
         raise Err("INVALID_ARGUMENT", "clipboard expiry must be between 1 and 600 seconds")
     payload = demo() if demo_mode else list_entries(only=entry_id)
@@ -990,8 +1024,12 @@ def copy_entry(entry_id: str, clear_after: int = 20, demo_mode=False) -> dict:
     if entry["kind"] not in ("totp", "steam") or not entry["code"]:
         raise Err("UNSUPPORTED_ENTRY", "this account format cannot be copied")
     used_next = entry["remaining"] <= 5
-    clipboard_copy(entry["nextCode"] if used_next else entry["code"], clear_after)
-    return success(copy={"id": entry_id, "usedNext": used_next, "clearAfter": clear_after})
+    code = entry["nextCode"] if used_next else entry["code"]
+    del payload, entry
+    result = success(copy={"id": entry_id, "usedNext": used_next, "clearAfter": clear_after})
+    clipboard_copy(code, clear_after, demo_mode=demo_mode, lease=lease,
+                   ready=(lambda: ready(result)) if ready is not None else None)
+    return result
 
 
 def fail(code: str, message: str) -> dict:
@@ -1066,7 +1104,7 @@ def emit(payload: dict) -> None:
     if len(out.encode("utf-8")) > MAX_OUTPUT_BYTES:
         out = json.dumps(fail("OUTPUT_TOO_LARGE", f"output over {MAX_OUTPUT_BYTES} bytes"),
                          separators=(",", ":"))
-    print(out)
+    print(out, flush=True)
 
 
 def main() -> int:
@@ -1088,6 +1126,7 @@ def main() -> int:
     ap.add_argument("--reveal", metavar="ID")
     ap.add_argument("--only", metavar="ID")
     ap.add_argument("--clear-after", type=int, default=20)
+    ap.add_argument("--copy-lease", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--allow-prompt", action="store_true", help="allow an explicit keyring unlock prompt")
     ap.add_argument("--version", action="version", version=f"protonauth-list {__version__}")
     args = ap.parse_args()
@@ -1098,6 +1137,8 @@ def main() -> int:
             raise Err("INVALID_ARGUMENT", "invalid account ID")
         if args.reveal and not args.private:
             raise Err("INVALID_ARGUMENT", "--reveal requires --private")
+        if args.copy_lease and not args.copy:
+            raise Err("INVALID_ARGUMENT", "copy lease requires a copy request")
         if args.prefs_get:
             payload = success(prefs=prefs_get())
         elif args.prefs_set or args.diagnostics_export:
@@ -1113,7 +1154,12 @@ def main() -> int:
             if _IMPORT_ERROR is not None:
                 raise Err("DEPS_MISSING", "cryptography is missing (install python-cryptography)")
             if args.copy:
-                payload = copy_entry(args.copy, args.clear_after, args.demo)
+                def copy_ready(result):
+                    signal.alarm(0)  # Expiry now belongs to the owned selection.
+                    emit(result)
+                copy_entry(args.copy, args.clear_after, args.demo, ready=copy_ready,
+                           lease=sys.stdin.fileno() if args.copy_lease else None)
+                return 0
             elif args.demo:
                 payload = (success(demo=True, sourceRevision="0" * 64) if args.probe else
                            success(demo=True, sourceRevision="0" * 64, check={"keyring": "demo", "items": len(DEMO_ACCOUNTS), "protections": protections})

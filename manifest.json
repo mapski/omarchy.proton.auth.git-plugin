@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.mapski.proton-authenticator",
   "name": "Proton Authenticator",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "author": "MP",
   "license": "MIT",
   "description": "Copy 2FA codes without showing them. Keep the official Proton Authenticator app for sign-in and sync. For Omarchy 4.6+.",

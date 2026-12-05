@@ -6,7 +6,7 @@ Marketplace verification is not a security audit or certification.
 
 ## Supported version
 
-Security fixes target the current stable release, **2.0.0**. The signed
+Security fixes target the current stable release, **2.0.1**. The signed
 **v1.2.2** release remains available as a compatibility pin for older Omarchy
 installations. Keep the official app and system runtime dependencies updated.
 
@@ -48,7 +48,7 @@ Children use absolute executable paths, stdin for code transfer, closed inherite
 file descriptors and a reduced environment. Codes/seeds never belong in argv,
 logs, persisted preferences or screenshots used for reports.
 
-The detached clipboard owner expires only its own foreground wl-copy process.
+The managed copy helper expires or cancels only its own foreground wl-copy process.
 It cannot revoke copies made by clipboard managers or destination applications.
 The sensitive hint is advisory, and wl-copy’s internal storage is outside this
 plugin’s control. Successful startup is not proof of end-to-end paste delivery.
@@ -67,8 +67,9 @@ that requested it. Public lock IPC polling runs every second while the service
 is loaded, including when the panel is closed. Unknown state fails closed.
 Normal close/reopen always starts copy-only and does not restore any reveal.
 This does not guarantee instantaneous concealment on lock or while the shell is
-suspended. Resume begins with a fresh private read; detached clipboard owners
-retain their original TTL. No global clipboard clear is introduced. Code-change motion renders
+suspended. The managed copy requires a fresh unlocked session before it writes.
+Pause, detected lock, or loss of the session observer revokes in-flight copies
+and ends the helper's own selection. No global clipboard clear is used. Code-change motion renders
 only the new value; masking and teardown cancel it immediately. Reduced motion
 disables this transition.
 

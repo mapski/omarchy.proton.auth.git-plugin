@@ -45,6 +45,7 @@ ShellRoot {
       } else if (phase===1 && plugin.visibleEntries.length===1) {
         input.keyClick(Qt.Key_Return); phase++
       } else if (phase===2) {
+        if (!plugin.copiedKey) return
         if (!pasteDone && !paste.running) { paste.running=true; return }
         if (!pasteDone) return
         if (!pastePassed || plugin.copiedKey !== "demo-0") return test.fail("Enter did not copy a synthetic code")

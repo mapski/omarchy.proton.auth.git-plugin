@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-04
+
+- Keep the clipboard selection tied to the copy helper. Pause, detected lock, or unavailable session state now cancels queued or in-flight copies and ends only the plugin's own selection without clearing a newer clipboard value.
+- Check the session again at clipboard handoff and cover ownership cancellation with synthetic clipboard tests.
+
 ## [2.0.0] - 2026-12-04
 
 - Require Omarchy 4.6+ for the 2.x series. Keep the signed v1.2.2 release as the pin for earlier systems.

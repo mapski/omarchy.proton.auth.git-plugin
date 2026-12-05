@@ -1,6 +1,6 @@
 # Proton Authenticator for Omarchy
 
-> **Version 2.0.0 requires Omarchy 4.6+.** For older
+> **Version 2.0.1 requires Omarchy 4.6+.** For older
 > Omarchy versions, use the signed [v1.2.2 release](https://github.com/mapski/omarchy.proton.auth.git-plugin/releases/tag/v1.2.2)
 > and run `./install.sh` from the verified tag checkout for a non-Git
 > installation. A detached checkout alone does not prevent Omarchy's updater
@@ -184,19 +184,19 @@ for the threat model and reporting guidance.
   encrypt labels too, so a private listing may decrypt entries to read labels;
   hiding codes is not a guarantee that only one entry is decrypted.
 - **Session lifecycle.** The public Omarchy lock query is polled every second
-  while open. Missing, malformed, failed or timed-out replies pause and clear
+  while the service is loaded. Missing, malformed, failed or timed-out replies pause and clear
   account details. Detected resume/clock gaps also clear them. Resume requests
   a fresh private list. This is bounded polling, not an immediate lock hook;
   a suspended/frozen shell cannot clear its own memory until it runs again.
-  Already-detached clipboard selections keep their original expiry.
 - **Process hardening.** Sensitive Python workers disable core dumps and set
   Linux non-dumpability. Memory locking is best effort for current pages;
   future allocations and immutable Python copies are not guaranteed locked
   or erased. This does not isolate the plugin from malware running as you.
-- **Clipboard ownership.** A short-lived detached worker receives a code over
-  stdin, starts `wl-copy --foreground --sensitive`, and ends only its own
-  clipboard owner at expiry. It survives shell reloads and never reads the
-  clipboard or runs a global clear that could erase a later selection.
+- **Clipboard ownership.** A managed copy helper checks the session at handoff
+  and sends the code to its own `wl-copy --foreground --sensitive` process on
+  stdin. Pause, detected lock, observer failure, or expiry ends only that
+  ownership. It never reads the clipboard or runs a global clear that could
+  erase a later selection. Closing the popup after success still allows paste.
   The startup acknowledgment checks for immediate process failure, not proof
   that a particular destination received the code. Clipboard managers may
   retain their own copy despite sensitivity/expiry; pasted applications have it.
