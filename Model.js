@@ -319,7 +319,7 @@ function hiddenEntries(entries, revealId) {
       row.period = null
       row.digits = null
       row.remaining = null
-      row.kind = null
+      if (row.kind !== "unsupported") row.kind = null
     }
     out.push(row)
   }
@@ -343,6 +343,30 @@ function issuerGlyph(issuer) {
   var glyphs = { github: "\uf09b", gitlab: "\uf296", google: "\uf1a0", gmail: "\uf1a0", proton: "\uf0e0", protonmail: "\uf0e0", aws: "\uf270", amazon: "\uf270", amazonwebservices: "\uf270", discord: "\udb81\ude6f", microsoft: "\uf17a", apple: "\uf179", facebook: "\uf09a", dropbox: "\uf16b", steam: "\uf1b6", cloudflare: "\uefa2", twitter: "\uf099", x: "\uf099" }
   if (Object.prototype.hasOwnProperty.call(glyphs, name)) return glyphs[name]
   return label ? boundedLabel(label, 1).toUpperCase() : "?"
+}
+
+// Only these fixed, local actions may be offered. A helper error string is
+// never command text, a link, or permission to prompt for the keyring.
+function setupGuide(code, emptyVault) {
+  switch (code) {
+  case "VAULT_UNREADABLE":
+  case "KEY_MISSING":
+  case "APP_LOCKED":
+    return ["open", "help", "retry"]
+  case "KEYRING_LOCKED":
+    return ["unlock", "retry"]
+  case "DEPS_MISSING":
+  case "UNSUPPORTED_SCHEMA":
+  case "UNSAFE_KEY_STORAGE":
+  case "VAULT_AMBIGUOUS":
+  case "HELPER_OUTDATED":
+  case "INVALID_REPLY":
+  case "DECRYPT_FAILED":
+    return ["help", "retry"]
+  default:
+    if (code) return ["retry"]
+    return emptyVault ? ["open", "help", "retry"] : []
+  }
 }
 
 function errorHint(error) {

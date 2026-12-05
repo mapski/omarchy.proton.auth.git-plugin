@@ -24,6 +24,11 @@ ShellRoot {
     if (!ok) { console.log("MOTION_FAIL " + message); Qt.quit() }
     return ok
   }
+  function authorizeFixtureReveal() {
+    plugin.svc.revealId = fixture.id
+    plugin.svc.revealOwner = plugin
+    plugin.localRevealId = fixture.id
+  }
   function replaceCode(code) { plugin.svc.entries=[Object.assign({},fixture,{code:code})] }
   Timer { interval:30; running:true; repeat:true; onTriggered: {
     var svc=plugin.svc, all=descendants(plugin)
@@ -32,8 +37,8 @@ ShellRoot {
       if (!svc.entries.length) return
       svc.owners=[]
       all.filter(o=>o.repeat===true && o.interval===1000).forEach(o=>o.stop())
-      svc.prefs=Object.assign({},svc.prefs,{privacy:false,density:Quickshell.env("PROTONAUTH_LAYOUT_DENSITY")})
-      svc.forcePrivate=false
+      svc.prefs=Object.assign({},svc.prefs,{density:Quickshell.env("PROTONAUTH_LAYOUT_DENSITY")})
+      authorizeFixtureReveal()
       Style.reduceMotion=false
       replaceCode("123456"); phase++
     } else if (phase===1) {
@@ -52,11 +57,11 @@ ShellRoot {
       if (!check(codeItem.opacity===1,"countdown refresh does not restart code animation")) return
       replaceCode("246810");phase++
     } else if (phase===5) {
-      svc.editPrefs("privacy",true);phase++
+      plugin.hideCode();phase++
     } else if (phase===6) {
       if (!check(codeItem.text==="••• •••" && codeItem.opacity===1,"hiding masks immediately without fading the secret")) return
       if (!check(!all.some(o=>o.text==="246 810"),"hiding removes every exposed code text")) return
-      svc.editPrefs("privacy",false);replaceCode("123456");phase++
+      authorizeFixtureReveal();replaceCode("123456");phase++
     } else if (phase===7) {
       if (!check(codeItem.opacity===1,"explicit reveal is immediately readable")) return
       Style.reduceMotion=true;replaceCode("654321");phase++
@@ -80,7 +85,7 @@ ShellRoot {
       plugin.togglePause();phase++
     } else if (phase===14) {
       if (!check(!all.some(o=>o.text==="246 810"),"Pause removes the code during an active fade")) return
-      plugin.togglePause();svc.prefs=Object.assign({},svc.prefs,{privacy:false});svc.forcePrivate=false
+      plugin.togglePause();authorizeFixtureReveal()
       replaceCode("123456");phase++
     } else if (phase===15) {
       replaceCode("246810");phase++

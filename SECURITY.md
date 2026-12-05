@@ -6,8 +6,9 @@ Marketplace verification is not a security audit or certification.
 
 ## Supported version
 
-Security fixes target **1.2.2**, the current stable release. Keep the official app and system runtime dependencies
-updated as well.
+Security fixes target the current stable release, **2.0.0**. The signed
+**v1.2.2** release remains available as a compatibility pin for older Omarchy
+installations. Keep the official app and system runtime dependencies updated.
 
 ## Reporting
 
@@ -22,8 +23,11 @@ are the preferred way to reproduce problems.
 The official Proton app owns accounts, sync and encrypted storage. This helper
 reads its local database and Secret Service key, computes codes in a separate
 process, and emits a bounded JSON view to the unsandboxed Omarchy shell.
-Privacy mode hides all but an explicitly selected code; encrypted labels may
-still require decrypting every item within the helper. Nothing here is an
+Normal lists request no OTP digits, and copies write directly from the helper
+to the sensitive Wayland clipboard owner. A separate, scoped reveal may send
+the selected account's current and next values to the shell. Late or unmatched
+reveal replies are masked before publication. Encrypted labels may still
+require decrypting every item inside the helper. Nothing here is an
 application-specific keyring access policy or a defense against same-user malware.
 
 Core dumps and Linux dumpability are disabled for sensitive workers. Best-effort
@@ -38,7 +42,8 @@ cleanup. Database discovery, rows, labels, keys, stdin/stdout and child runtime
 are bounded; unexpected crypto/schema errors return no partial codes.
 
 Ordinary keyring access does not request Unlock; a bounded libsecret worker
-loads only already-unlocked items. Explicit user Unlock may show a system prompt.
+loads only already-unlocked items. The panel's explicit **Unlock and retry**
+action may show a system prompt. Ordinary **Retry** does not request a prompt.
 Children use absolute executable paths, stdin for code transfer, closed inherited
 file descriptors and a reduced environment. Codes/seeds never belong in argv,
 logs, persisted preferences or screenshots used for reports.
@@ -48,17 +53,19 @@ It cannot revoke copies made by clipboard managers or destination applications.
 The sensitive hint is advisory, and wl-copy’s internal storage is outside this
 plugin’s control. Successful startup is not proof of end-to-end paste delivery.
 
-Preferences contain account IDs, privacy mode, density, sort order, pins and recents, not labels or
+Preferences contain account IDs, density, sort order, pins, recents and a legacy
+visibility field ignored by this branch, not labels or
 codes. IDs can still reveal usage patterns to a process that can read your user
 files or process arguments. State uses private permissions and atomic writes;
 read/save errors remain visible and can be retried. Version 1.2.2 rejects
 late preference-read replies after newer local edits, including their error state.
 
 Reveals expire after 30 seconds without renewal from background refresh.
-Pause and last-owner close cancel sensitive requests and invalidate late replies.
-Public lock IPC polling runs every second while the service is loaded, including
-when the panel is closed; unknown state fails closed. Normal close/reopen retains
-the saved Visible/Hidden choice without restoring cached account details.
+Changing selection or search, copying, pausing, and closing the revealing
+owner clear its permission. The copy acknowledgement is scoped to the panel
+that requested it. Public lock IPC polling runs every second while the service
+is loaded, including when the panel is closed. Unknown state fails closed.
+Normal close/reopen always starts copy-only and does not restore any reveal.
 This does not guarantee instantaneous concealment on lock or while the shell is
 suspended. Resume begins with a fresh private read; detached clipboard owners
 retain their original TTL. No global clipboard clear is introduced. Code-change motion renders

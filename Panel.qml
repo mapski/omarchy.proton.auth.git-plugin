@@ -21,8 +21,19 @@ Panel {
     ? bar.shell.serviceFor(pluginId) : null
   readonly property var svc: sharedService || localService.item
   readonly property bool healthy: svc ? svc.ok : false
-  readonly property bool privacy: svc ? svc.privacy : true
-  readonly property color foreground: bar && bar.foreground !== undefined ? bar.foreground : Commons.Color.foreground
+  readonly property bool revealing: !!(svc && localRevealId &&
+    svc.revealOwner === root && svc.revealId === localRevealId)
+  // The bar can choose colors against the wallpaper. This panel has its own
+  // opaque backing and must use the corresponding popup palette.
+  readonly property color foreground: Commons.Color.popups.text
+  readonly property color contentMatte: Util.alpha(Commons.Color.popups.background, 1)
+  readonly property bool frostedChrome: {
+    var mode = setting("panelSurface", "Follow theme")
+    if (mode === "Frosted") return true
+    if (mode !== "Follow theme" || !bar) return false
+    var config = bar.shell && bar.shell.barConfig
+    return bar.transparent === true || !!(config && config.background === "glassy")
+  }
   readonly property color dim: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.65)
   readonly property color accent: Commons.Color.accent
   readonly property color urgent: Commons.Color.urgent
@@ -43,25 +54,33 @@ Panel {
   property int syncGeneration: 0
   property bool syncing: false
   property real clockMs: Date.now()
-  readonly property var visibleEntries: Model.filterAndOrder(svc ? svc.entries : [], searchText,
-    svc ? svc.prefs : {}, recentSnapshot)
+  readonly property var visibleEntries: Model.filterAndOrder(
+    svc ? Model.hiddenEntries(svc.entries, revealing ? localRevealId : "") : [],
+    searchText, svc ? svc.prefs : {}, recentSnapshot)
   readonly property bool compact: svc && svc.prefs.density === "compact"
   readonly property bool paused: !svc || svc.paused
   readonly property bool rtl: Commons.I18n.rightToLeft
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
   function tr(key) { return strings.t(key) }
+  readonly property string setupCode: svc && !svc.ok && svc.error ? svc.error.code : ""
+  readonly property var setupActions: !opened || paused || svc.sessionState !== "unlocked" ? []
+    : Model.setupGuide(setupCode, svc.ok && !svc.refreshing && !svc.entries.length && !searchText)
+  property bool setupHelpOpen: false
+  onSetupCodeChanged: setupHelpOpen = false
+  readonly property string setupHelpText: strings.t("setup.help." + setupCode, tr("setup.help.default"))
   readonly property string statusLine: {
     if (paused) return svc && svc.pauseReason === "manual" ? tr("status.paused") : tr("status.session")
-    if (!svc || (svc.refreshing && svc.entries.length === 0)) return tr("status.loading")
     if (!svc.ok && svc.error) return strings.t("error." + svc.error.code, tr("status.failed"))
+    if (svc.refreshing && svc.entries.length === 0) return tr("status.loading")
     if (visibleEntries.length === 0) return searchText.length ? tr("status.noMatches") : tr("status.noAccounts")
     return strings.tn(searchText ? "status.matches" : "status.accounts", visibleEntries.length).arg(Commons.I18n.formatNumber(visibleEntries.length))
-      + (setting("demoMode", false) === true ? " · " + tr("status.demo") : privacy ? " · " + tr("status.hidden") : "")
+      + (setting("demoMode", false) === true ? " · " + tr("status.demo") : "")
+      + " · " + tr(revealing ? "status.revealing" : "status.copyOnly")
   }
   readonly property string nextPreview: {
     if (!compact || !svc || paused || selectedIndex < 0) return ""
     var entry = visibleEntries[selectedIndex]
-    if (!entry.nextCode || (privacy && (svc.revealOwner !== root || svc.revealId !== entry.id || localRevealId !== entry.id))) return ""
+    if (!entry.nextCode || !revealing || localRevealId !== entry.id) return ""
     return tr("account.next") + "  " + Model.formatCode(entry.nextCode)
   }
   readonly property string freshness: {
@@ -87,7 +106,7 @@ Panel {
   Component.onDestruction: if (svc) svc.panelClosed(root)
   onOpenedChanged: {
     viewGeneration++
-    copyingId = ""; feedback = ""; copiedKey = ""; localRevealId = ""
+    copyingId = ""; feedback = ""; copiedKey = ""; localRevealId = ""; setupHelpOpen = false
     if (opened) {
       searchText = ""; cursorActive = false; selectedId = ""
       recentSnapshot = svc && svc.prefsLoaded ? svc.prefs.recent.slice() : null
@@ -116,8 +135,8 @@ Panel {
       root.copiedKey = ""
       feedbackTimer.restart()
     }
-    function onCopyFinished(accountId, success, usedNext) {
-      if (!root.opened || root.copyGeneration !== root.viewGeneration || root.copyingId !== accountId) return
+    function onCopyFinished(accountId, success, usedNext, owner) {
+      if (owner !== root || !root.opened || root.copyGeneration !== root.viewGeneration || root.copyingId !== accountId) return
       root.copyingId = ""
       root.copiedKey = success ? accountId : ""
       root.feedback = success ? (usedNext ? tr("feedback.nextCopied") : tr("feedback.copied")) : tr("feedback.copyFailed")
@@ -167,6 +186,7 @@ Panel {
   }
   onVisibleEntriesChanged: syncRows()
   onSearchTextChanged: {
+    hideCode()
     selectedId = ""
     viewport.contentY = 0
     syncRows()
@@ -189,41 +209,57 @@ Panel {
     if (!visibleEntries.length) return
     index = Math.max(0, Math.min(visibleEntries.length - 1, index))
     cursorActive = true
-    selectedId = visibleEntries[index].id
-    if (privacy && svc) {
-      svc.reveal(selectedId, root)
-      localRevealId = svc.revealOwner === root ? svc.revealId : ""
-    }
+    var id = visibleEntries[index].id
+    if (id !== selectedId) hideCode()
+    selectedId = id
     Qt.callLater(revealSelection)
   }
   function moveCursor(delta) { choose(Math.max(0, selectedIndex) + delta) }
   function copyEntry(entry) {
-    if (!entry || entry.kind === "unsupported" || !svc || copyingId) return
-    if (privacy && (!entry.code || localRevealId !== entry.id || svc.revealOwner !== root || svc.revealId !== entry.id)) {
-      choose(Model.findIndexById(visibleEntries, entry.id)); return
-    }
+    if (!opened || !entry || entry.kind === "unsupported" || !svc || copyingId) return
     selectedId = entry.id
+    // The service may invalidate a reveal synchronously before dispatch.
+    if (!svc.copy(entry.id, clipboardClearSec, root)) return
     copyingId = entry.id
     copyGeneration = viewGeneration
-    svc.copy(entry.id, clipboardClearSec)
   }
   function activateCursor() { if (selectedIndex >= 0) copyEntry(visibleEntries[selectedIndex]) }
   function pinSelected() { if (svc && selectedId) svc.editPrefs("pin", selectedId) }
-  function togglePrivacy() { localRevealId = ""; if (svc) svc.editPrefs("privacy", !privacy) }
+  function revealSelected() {
+    if (!opened || !svc || copyingId || selectedIndex < 0) return
+    var id = visibleEntries[selectedIndex].id
+    if (svc.reveal(id, root)) localRevealId = id
+  }
+  function hideCode() {
+    localRevealId = ""
+    if (svc && svc.revealOwner === root) svc.hideReveal()
+  }
+  function toggleReveal() { if (revealing) hideCode(); else revealSelected() }
+  function runSetupAction(action) {
+    if (!opened || paused || svc.sessionState !== "unlocked" || setupActions.indexOf(action) < 0) return
+    if (action === "open") openApp()
+    else if (action === "help") setupHelpOpen = !setupHelpOpen
+    else if (action === "unlock") svc.refresh(true)
+    else if (action === "retry") svc.refresh(false)
+  }
   function handleKey(event) {
     // Let an input method commit its preedit before Enter can reveal/copy.
     if (searchInput.inputMethodComposing || searchInput.preeditText.length) { event.accepted = false; return }
     var ctrl = event.modifiers & Qt.ControlModifier
-    if (ctrl && event.key === Qt.Key_R) { refresh(); event.accepted = true }
+    if (ctrl && event.key === Qt.Key_R) {
+      if (event.modifiers & Qt.ShiftModifier) { if (!event.isAutoRepeat) revealSelected() }
+      else refresh()
+      event.accepted = true
+    }
     else if (ctrl && event.key === Qt.Key_P) { pinSelected(); event.accepted = true }
-    else if (ctrl && event.key === Qt.Key_H) { togglePrivacy(); event.accepted = true }
+    else if (ctrl && event.key === Qt.Key_H) { hideCode(); event.accepted = true }
     else if (event.key === Qt.Key_Down || (ctrl && event.key === Qt.Key_J)) { moveCursor(1); event.accepted = true }
     else if (event.key === Qt.Key_Up || (ctrl && event.key === Qt.Key_K)) { moveCursor(-1); event.accepted = true }
     else if (event.key === Qt.Key_PageDown) { moveCursor(5); event.accepted = true }
     else if (event.key === Qt.Key_PageUp) { moveCursor(-5); event.accepted = true }
     else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-      if (selectedIndex >= 0) activateCursor()
-      else if (svc) svc.refresh(true)
+      if (!event.isAutoRepeat && selectedIndex >= 0) activateCursor()
+      else if (!event.isAutoRepeat && !searchText && setupCode) runSetupAction("retry")
       event.accepted = true
     } else if (event.key === Qt.Key_Escape) {
       if (searchText) searchText = ""; else close()
@@ -252,7 +288,7 @@ Panel {
     function toggle(): void { root.toggle() }
     function refresh(): string { root.refresh(); return "ok" }
     // Safe runtime provenance only: never labels, IDs, codes or helper output.
-    function status(): string { return JSON.stringify({version:"1.2.2", opened:root.opened, privacy:root.privacy, demo:root.setting("demoMode", false) === true}) }
+    function status(): string { return JSON.stringify({version:"2.0.0", opened:root.opened, privacy:!root.revealing, demo:root.setting("demoMode", false) === true}) }
   }
   TextMetrics { id: nextCodeMetrics; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall; font.bold:true; text: "8888 8888" }
   TextMetrics { id: unsupportedMetrics; font: nextCodeMetrics.font; text: root.tr("account.unsupported") }
@@ -288,6 +324,31 @@ Panel {
       id: keyCatcher
       anchors.fill: parent
       Keys.onPressed: event => root.handleKey(event)
+      Rectangle {
+        objectName: "authenticatorContentMatte"
+        anchors.fill: parent
+        color: root.contentMatte
+      }
+      // Local highlights only. KeyboardPanel has a shared layer namespace,
+      // so this never changes compositor blur, capture, or animation rules.
+      Rectangle {
+        objectName: "authenticatorFrostedChrome"
+        width: parent.width
+        height: header.height + Style.space(3)
+        radius: Style.space(8)
+        visible: root.frostedChrome
+        gradient: Gradient {
+          GradientStop { position: 0; color: Util.mix(root.contentMatte, Util.alpha(root.accent, 1), 0.12) }
+          GradientStop { position: 1; color: root.contentMatte }
+        }
+      }
+      Rectangle {
+        anchors.bottom: footer.top
+        width: parent.width
+        height: 1
+        visible: root.frostedChrome
+        color: Util.mix(root.contentMatte, Util.alpha(root.accent, 1), 0.24)
+      }
       Column {
         id: header
         width: parent.width
@@ -298,10 +359,11 @@ Panel {
           ProtonAuthIcon { iconSize:Style.space(20); color:root.accent; Layout.rightMargin:Style.space(4) }
           Text { text:root.tr("panel.title"); color:root.foreground; font.family:root.fontFamily; font.pixelSize:Style.font.body; font.bold:true; Layout.fillWidth:true; elide:Text.ElideRight }
           Ui.Button {
-            text:root.privacy ? root.tr("action.hidden") : root.tr("action.visible")
+            text:root.tr(root.revealing ? "action.hideCode" : "action.showCode")
             fontSize:Style.font.caption; focusable:true; foreground:root.accent
-            tooltipText:root.tr("action.privacyTip"); onClicked:root.togglePrivacy()
-            Accessible.role:Accessible.Button; Accessible.name:tooltipText; Accessible.onPressAction:root.togglePrivacy()
+            enabled:!root.paused && !root.copyingId && root.selectedIndex >= 0
+            tooltipText:root.tr(root.revealing ? "action.hideTip" : "action.revealTip"); onClicked:root.toggleReveal()
+            Accessible.role:Accessible.Button; Accessible.name:tooltipText; Accessible.onPressAction:if (enabled) root.toggleReveal()
           }
           Ui.Button {
             text:"↻"; focusable:true; enabled:!root.paused
@@ -354,12 +416,37 @@ Panel {
           }
         }
       }
-      Text {
+      Column {
         id: status
         anchors.top:header.bottom; anchors.topMargin:Style.space(6)
-        width:parent.width; text:root.statusLine; textFormat:Text.PlainText
-        color:root.dim; font.family:root.fontFamily; font.pixelSize:Style.font.caption; wrapMode:Text.WordWrap
-        MouseArea { anchors.fill:parent; enabled:root.svc && !root.svc.ok; cursorShape:Qt.PointingHandCursor; onClicked:root.svc.refresh(true) }
+        width:parent.width; spacing:Style.space(5)
+        Text {
+          width:parent.width; text:root.statusLine; textFormat:Text.PlainText
+          color:root.dim; font.family:root.fontFamily; font.pixelSize:Style.font.caption; wrapMode:Text.WordWrap
+        }
+        Flow {
+          width:parent.width; spacing:Style.space(5)
+          visible:root.setupActions.length > 0
+          Repeater {
+            model:root.setupActions
+            delegate: Ui.Button {
+              required property string modelData
+              objectName:"setupAction-" + modelData
+              text:root.tr(modelData === "help" && root.setupHelpOpen ? "setup.closeHelp" : "setup.action." + modelData)
+              foreground:root.foreground; fontSize:Style.font.caption
+              focusable:true; bordered:true
+              onClicked:root.runSetupAction(modelData)
+              Accessible.role:Accessible.Button; Accessible.name:text
+              Accessible.onPressAction:root.runSetupAction(modelData)
+            }
+          }
+        }
+        Text {
+          objectName:"setupHelpText"
+          width:parent.width; text:root.setupHelpText; textFormat:Text.PlainText
+          color:root.foreground; font.family:root.fontFamily; font.pixelSize:Style.font.caption; wrapMode:Text.WordWrap
+          visible:root.setupHelpOpen && root.setupActions.indexOf("help") >= 0
+        }
       }
       Flickable {
         id: viewport
@@ -383,19 +470,20 @@ Panel {
               required property var rowData
               required property int index
               readonly property var modelData: rowData
-              readonly property bool hidden: root.privacy && (!root.svc || root.svc.revealOwner !== root || root.localRevealId !== modelData.id || root.svc.revealId !== modelData.id)
+              readonly property bool hidden: !root.revealing || root.localRevealId !== modelData.id
               readonly property var shown: hidden ? {code:null, nextCode:null, period:null, remaining:null} : modelData
               readonly property var remaining: shown.code ? Model.liveRemaining(shown, root.svc ? root.svc.now : 0, Math.floor(root.clockMs / 1000)) : null
               width:column.width
               height:Math.max(Style.space(root.compact ? 54 : 80), cardContent.implicitHeight + Style.space(8) * 2)
               radius:Style.space(8)
               color: root.copiedKey === modelData.id ? Qt.rgba(root.accent.r,root.accent.g,root.accent.b,0.18)
+                : root.cursorActive && root.selectedId === modelData.id && root.frostedChrome ? Util.mix(root.contentMatte, Util.alpha(root.accent, 1), 0.15)
                 : root.cursorActive && root.selectedId === modelData.id ? Qt.rgba(root.foreground.r,root.foreground.g,root.foreground.b,0.10)
                 : Qt.rgba(root.foreground.r,root.foreground.g,root.foreground.b,0.04)
               border.width:1; border.color:root.cursorActive && root.selectedId === modelData.id ? root.accent : Qt.rgba(root.foreground.r,root.foreground.g,root.foreground.b,0.1)
               Accessible.role:Accessible.Button
               Accessible.name:Model.boundedLabel(modelData.issuer) + ", " + Model.boundedLabel(modelData.account)
-              Accessible.description:root.tr(modelData.kind === "unsupported" ? "account.unsupported" : !shown.code ? "action.reveal" : "action.copy")
+              Accessible.description:root.tr(modelData.kind === "unsupported" ? "account.unsupported" : "action.copy")
               Accessible.onPressAction:root.copyEntry(modelData)
               RowLayout {
                 id: cardContent
@@ -451,7 +539,7 @@ Panel {
               MouseArea {
                 anchors.fill:parent; cursorShape:Qt.PointingHandCursor; acceptedButtons:Qt.LeftButton | Qt.RightButton
                 onClicked: function(mouse) {
-                  root.cursorActive = true; root.selectedId = modelData.id
+                  root.choose(index)
                   if (mouse.button === Qt.RightButton) root.pinSelected()
                   else root.copyEntry(modelData)
                 }

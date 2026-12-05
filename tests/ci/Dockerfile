@@ -4,7 +4,8 @@ FROM archlinux:base-devel@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738
 RUN printf 'Server = https://archive.archlinux.org/repos/2026/11/28/$repo/os/$arch\n' > /etc/pacman.d/mirrorlist \
  && pacman -Syyu --noconfirm --needed quickshell qt6-declarative qt6-svg qt6-multimedia qt6-5compat qt6-imageformats python-cryptography nodejs jq git sway mesa ttf-dejavu ttf-jetbrains-mono-nerd dbus libsecret wl-clipboard \
  && pacman -Scc --noconfirm
-ARG OMARCHY_REV=ac2690cd7be4f47e4a255f5e2e78d904d436b068
+# Official Omarchy v4.6.0.
+ARG OMARCHY_REV=1b37ae97a9c2f52ed8ad156182f6b6505175d10e
 RUN git init /opt/omarchy \
  && git -C /opt/omarchy remote add origin https://github.com/omacom/omarchy.git \
  && git -C /opt/omarchy fetch --depth=1 origin "$OMARCHY_REV" \

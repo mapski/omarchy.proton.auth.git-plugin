@@ -5,10 +5,31 @@ const fs = require('node:fs');
 const path = require('node:path');
 const src = fs.readFileSync(path.join(__dirname, '..', 'Model.js'), 'utf8').replace('.pragma library', '');
 const names = ['parseList', 'normalizePrefs', 'filterAndOrder', 'findIndexById', 'selectionAfterRefresh',
-  'liveRemaining', 'refreshDelayMs', 'hiddenEntries', 'updatePrefs', 'issuerGlyph', 'errorHint'];
+  'liveRemaining', 'refreshDelayMs', 'hiddenEntries', 'updatePrefs', 'issuerGlyph', 'errorHint', 'setupGuide'];
 const M = new Function(src + '\nreturn {' + names.map(n => `${n}: typeof ${n} === 'function' ? ${n} : undefined`).join(',') + '};')();
 const entry = (id, issuer = id, account = '') => ({ id, issuer, account, kind: 'totp', code: '123456', nextCode: '654321', digits: 6, period: 30, remaining: 10, order: 0 });
 const reply = (entries, extra = {}) => JSON.stringify({ ok: true, entries, error: null, now: 1000, ...extra });
+
+test('setup guidance offers only fixed actions for the current vault state', () => {
+  const get = (code, empty = false) => M.setupGuide(code, empty);
+  const expected = {
+    VAULT_UNREADABLE: ['open', 'help', 'retry'],
+    KEY_MISSING: ['open', 'help', 'retry'],
+    APP_LOCKED: ['open', 'help', 'retry'],
+    KEYRING_LOCKED: ['unlock', 'retry'],
+    DEPS_MISSING: ['help', 'retry'],
+    UNSUPPORTED_SCHEMA: ['help', 'retry'],
+    UNSAFE_KEY_STORAGE: ['help', 'retry'],
+    VAULT_AMBIGUOUS: ['help', 'retry'],
+    HELPER_TIMEOUT: ['retry'],
+    VAULT_BUSY: ['retry'],
+  };
+  Object.entries(expected).forEach(([code, actions]) => assert.deepEqual(get(code), actions, code));
+  assert.deepEqual(get('', true), ['open', 'help', 'retry']);
+  assert.deepEqual(get(''), []);
+  assert.deepEqual(get('constructor'), ['retry']);
+  assert.deepEqual(get('<img src="file:///private">'), ['retry']);
+});
 
 test('reply parser rejects malformed JSON without quoting its sensitive input', () => {
   const result = M.parseList('{"secret":"never-echo-this"');
@@ -189,4 +210,13 @@ test('explicit alphabetical and vault sort ignore recents but retain pins',()=>{
  assert.deepEqual(M.filterAndOrder(entries,'',{sortMode:'alphabetical',recent:['A']},[]).map(x=>x.id),['B','C','A']);
  assert.deepEqual(M.filterAndOrder(entries,'',{sortMode:'vault'},[]).map(x=>x.id),['A','C','B']);
  assert.deepEqual(M.filterAndOrder(entries,'',{sortMode:'vault',pinned:['B']},[]).map(x=>x.id),['B','A','C']);
+});
+
+test("masking preserves an unsupported-format hint without bringing code fields into the panel", () => {
+  const unsupported = { ...entry('unsupported'), kind:'unsupported', code:null, nextCode:null,
+    period:null, digits:null, remaining:null, error:{code:'UNSUPPORTED_ENTRY'} };
+  const [hidden] = M.hiddenEntries([unsupported], '');
+  assert.equal(hidden.kind,'unsupported');
+  assert.equal(hidden.code,null);
+  assert.equal(hidden.nextCode,null);
 });

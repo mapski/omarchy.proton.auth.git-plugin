@@ -60,22 +60,11 @@ jobs:
   rendered:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - profile: stable-4.5.0
-            revision: ac2690cd7be4f47e4a255f5e2e78d904d436b068
-            advisory: false
-          - profile: preview-4.6.0-rc1
-            revision: 745271ccd293fc2e7a233b269004a9926a5c6cb4
-            advisory: true
-    continue-on-error: ${{ matrix.advisory }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Build disposable Qt and Quickshell fixture
-        run: docker build -f tests/ci/Dockerfile --build-arg OMARCHY_REV=${{ matrix.revision }} -t protonauth-fixture .
+        run: docker build -f tests/ci/Dockerfile -t protonauth-fixture .
       - name: Render with private D-Bus and headless Wayland
         run: docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD:/workspace:ro" protonauth-fixture

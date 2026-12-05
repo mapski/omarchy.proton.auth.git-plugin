@@ -13,10 +13,11 @@ ShellRoot {
     id: fixtureBar
     property string position: Quickshell.env("PROTONAUTH_LAYOUT_EDGE") || "top"
     property color foreground: Commons.Color.foreground
-    property color barForeground: foreground
+    property color barForeground: "#ff00ff"
+    property bool transparent: false
     property string fontFamily: Style.font.family
     property int barSize: Style.space(28)
-    property var shell: null
+    property var shell: QtObject { property var barConfig: ({background:"opaque"}) }
     property var activePopout: null
     function requestPopout(key) { activePopout = key }
     function releasePopout(key) { if (activePopout === key) activePopout = null }
@@ -66,6 +67,40 @@ ShellRoot {
     if (!condition) failures.push(message)
   }
 
+  function checkSurface() {
+    var originalPalette = Commons.Color.shellValues
+    var originalSettings = plugin.settings
+    Commons.Color.shellValues = Object.assign({}, originalPalette, {
+      "popups.background": "#17212b", "popups.background-alpha": "0.35", "popups.text": "#e0e6ec"
+    })
+    var objects = descendants(plugin)
+    var matte = objects.find(o => o.objectName === "authenticatorContentMatte")
+    var chrome = objects.find(o => o.objectName === "authenticatorFrostedChrome")
+    check(matte && matte.color.a === 1 && matte.color.toString() === "#17212b",
+          "popup content is opaque even under a translucent theme")
+    check(plugin.foreground.toString() === "#e0e6ec", "popup uses popup text instead of the wallpaper-adaptive bar color")
+    check(chrome && !chrome.visible, "Follow theme uses solid chrome on an opaque bar")
+    fixtureBar.shell.barConfig = {background:"glassy"}
+    check(chrome && chrome.visible, "Follow theme uses frosted chrome on a glassy bar")
+    fixtureBar.shell.barConfig = {background:"opaque"}
+    fixtureBar.transparent = true
+    check(chrome && chrome.visible, "Follow theme uses frosted chrome on a clear bar")
+    plugin.settings = {demoMode:true, panelSurface:"Solid"}
+    check(chrome && !chrome.visible, "Solid overrides a clear bar immediately")
+    fixtureBar.transparent = false
+    plugin.settings = {demoMode:true, panelSurface:"Frosted"}
+    check(chrome && chrome.visible && matte && matte.color.a === 1,
+          "Frosted overrides an opaque bar without exposing the backing")
+    fixtureBar.transparent = true
+    plugin.settings = {demoMode:true, panelSurface:"unsupported"}
+    check(chrome && !chrome.visible, "invalid surface settings fall back to solid")
+    fixtureBar.transparent = false
+    fixtureBar.shell.barConfig = {}
+    plugin.settings = originalSettings
+    check(chrome && !chrome.visible, "unknown host appearance falls back to solid")
+    Commons.Color.shellValues = originalPalette
+  }
+
   Timer {
     interval: 700
     running: true
@@ -89,6 +124,7 @@ ShellRoot {
         check(service && service.demoMode && cards.length > 0, "demo panel loaded")
         if (!cards.length) { console.log("LAYOUT_FAIL " + JSON.stringify(failures)); Qt.quit(); return }
         if (inputPhase === 0) {
+          checkSurface()
           var editor = objects.find(o => o.preeditText !== undefined && o.cursorPosition !== undefined)
           check(editor && editor.activeFocus, "search receives focus on open")
           inputProbe.parent = editor
@@ -102,7 +138,7 @@ ShellRoot {
           inputProbe.keyClick(Qt.Key_Escape)
           check(plugin.opened && plugin.searchText === "", "Escape first clears search")
           inputProbe.keyClick(Qt.Key_H, Qt.ControlModifier)
-          check(!service.privacy, "Ctrl+H toggles privacy")
+          check(!service.revealId && !plugin.revealing, "Ctrl+H cannot reveal codes")
           inputProbe.keyClick(Qt.Key_P, Qt.ControlModifier)
           check(service.prefs.pinned.indexOf(plugin.selectedId) >= 0, "Ctrl+P pins selected account")
           inputProbe.keyClick(Qt.Key_H, Qt.ControlModifier)
@@ -125,7 +161,7 @@ ShellRoot {
           plugin.togglePause()
           check(service.paused && service.entries.length === 0, "Pause clears all account details")
           plugin.togglePause()
-          check(!service.paused && service.privacy, "Resume starts private")
+          check(!service.paused && !plugin.revealing, "Resume starts private")
           inputPhase++
           return
         } else if (inputPhase === 3) {
@@ -234,8 +270,10 @@ ShellRoot {
         Commons.Color.foreground = "#eff1f5"
         Style.reduceMotion = true
         check(Style.duration(200) === 0, "reduced-motion token disables native motion")
-        service.prefs = Object.assign({}, service.prefs, {privacy:false})
-        service.forcePrivate = false
+        // Give only the first fake row a deliberate reveal for the RTL assertion.
+        service.revealId = plugin.visibleEntries[0].id
+        service.revealOwner = plugin
+        plugin.localRevealId = service.revealId
         fixtureLanguage.setText("ar\n")
       } else if (phase === 5) {
         // FileView writes and the host's catalog reload are asynchronous.

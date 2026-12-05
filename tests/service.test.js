@@ -6,11 +6,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname,'../Service.qml'),'utf8');
 const modelSource = fs.readFileSync(path.join(__dirname,'../Model.js'),'utf8').replace('.pragma library','');
-const Model = new Function(modelSource + '; return {parseList,hiddenEntries,normalizePrefs,updatePrefs,findIndexById};')();
+const Model = new Function(modelSource + '; return {parseList,hiddenEntries,normalizePrefs,updatePrefs,findIndexById,validId};')();
 function service() {
-  const root = {settings:{},demoMode:false,helperPath:'/fixture/bin/protonauth-list',ok:false,entries:[],error:null,updatedAt:'',now:0,vaultMtime:0,sourceRevision:'',lastReadAt:'',lastReadMs:0,refreshDueAt:0,refreshState:'idle',refreshing:false,prefs:Model.normalizePrefs({}),prefsLoaded:true,forcePrivate:false,sessionState:'unlocked',paused:false,pauseReason:'',revealUntil:0,lastTickMs:Date.now(),prefsError:'',revealId:'',revealOwner:null,prefsRevision:0,prefsEpoch:0,owners:[{}],generation:0,requestSerial:0,pending:[],current:null,_out:'',_timedOut:false,_oversized:false,_started:true,copyEvents:[]};
+  const root = {settings:{},demoMode:false,helperPath:'/fixture/bin/protonauth-list',ok:false,entries:[],error:null,updatedAt:'',now:0,vaultMtime:0,sourceRevision:'',lastReadAt:'',lastReadMs:0,refreshDueAt:0,refreshState:'idle',refreshing:false,prefs:Model.normalizePrefs({}),prefsLoaded:true,sessionState:'unlocked',paused:false,pauseReason:'',revealUntil:0,lastTickMs:Date.now(),prefsError:'',revealId:'',revealOwner:null,prefsRevision:0,prefsEpoch:0,owners:[{}],generation:0,requestSerial:0,pending:[],current:null,_out:'',_timedOut:false,_oversized:false,_started:true,copyEvents:[]};
   const process = {running:false,command:[],stdinEnabled:false};
-  Object.defineProperty(root,'privacy',{get:()=>root.forcePrivate || !root.prefsLoaded || root.prefs.privacy !== false});
   const deferred = [];
   const Qt = {callLater:fn=>deferred.push(fn)};
   root.copyFinished = (...args)=>root.copyEvents.push(args);
@@ -115,7 +114,7 @@ test('background probes and code reads never build an unbounded queue',()=>{
   for(let n=0;n<50;n++){root.probe();root.refresh();}
   assert.equal(root.pending.filter(p=>p.kind==='probe').length,1);
   assert.equal(root.pending.filter(p=>p.kind==='codes').length,1);
-  root.copy(row.id,20);assert.equal(root.pending[0].kind,'copy');
+  root.copy(row.id,20,root.owners[0]);assert.equal(root.pending[0].kind,'copy');
 });
 test('fallback refresh is scheduled at 15 seconds, including a fully hidden list',()=>{
   const {root}=service();root.lastReadMs=Date.now()-15001;root.poll();
@@ -133,7 +132,7 @@ test('pause cancels sensitive work and rejects late copy acknowledgments',()=>{
  assert.equal(root.copyEvents.length,0);assert.equal(root.refreshState,'paused');
 });
 test('unknown or locked session prevents code/copy dispatch; resume starts private',()=>{
- const {root}=service();root.applySessionState('unknown');root.refresh();root.copy(row.id,20);
+ const {root}=service();root.applySessionState('unknown');root.refresh();root.copy(row.id,20,root.owners[0]);
  assert.equal(root.current,null);assert.equal(root.pending.length,0);
  root.prefs.privacy=false;root.applySessionState('unlocked');
  assert.equal(root.current.kind,'codes');assert.ok(root.current.args.includes('--private'));assert.equal(root.revealId,'');
@@ -183,6 +182,7 @@ test('automatic privacy cancellation clears panel busy feedback and permits a ne
  let generation=root.generation;
  Object.defineProperty(root,'generation',{get:()=>generation,set:v=>{generation=v;cancel()}});
  const copyBody=panelSource.match(/^  function copyEntry\(entry\) \{([\s\S]*?)\n  \}/m)[1];
+ root.owners=[panel];
  const copy=new Function('root','entry','with(root){'+copyBody+'}').bind(null,panel);
  for(const reason of ['session','expiry']) {
    panel.copyingId=row.id;panel.feedback='old';panel.copiedKey=row.id;panel.localRevealId=row.id;
@@ -193,4 +193,76 @@ test('automatic privacy cancellation clears panel busy feedback and permits a ne
    root.revealOwner=panel;root.revealId=row.id;root.revealUntil=Date.now()+30000;panel.localRevealId=row.id;
    copy(row);assert.equal(root.current.kind,'copy');assert.equal(panel.copyingId,row.id);
  }
+});
+
+test('legacy Visible preference cannot request an unmasked list or publish an unsolicited code',()=>{
+ const {root,process}=service();
+ root.prefs={...root.prefs,privacy:false};
+ root.refresh();
+ assert.ok(root.current.args.includes('--private'));
+ assert.ok(!root.current.args.includes('--reveal'));
+ // Malformed or old helper: even if digits are present, do not publish them.
+ process.running=false;root._out=JSON.stringify({ok:true,entries:[row],error:null});root._started=true;root.finish();
+ assert.equal(root.entries.length,1);assert.equal(root.entries[0].code,null);assert.equal(root.entries[0].nextCode,null);
+});
+
+test('reveal and copy require a current panel owner',()=>{
+ const {root}=service(), stale={};
+ assert.equal(root.reveal(row.id,stale),false);
+ assert.equal(root.copy(row.id,20,stale),false);
+ assert.equal(root.current,null);assert.deepEqual(root.pending,[]);
+});
+
+test('an ordinary copy uses the helper without revealing, and accepts only a code-free matching acknowledgement',()=>{
+ const ownerResult = (replyPayload) => {
+   const {root,process}=service();
+   const owner=root.owners[0];
+   root.entries=Model.hiddenEntries([row],"");
+   assert.equal(root.copy(row.id,20,owner),true);
+   assert.equal(root.revealId,"");
+   assert.ok(root.current.args.includes("--copy"));
+   assert.ok(!root.current.args.includes("--reveal"));
+   process.running=false;root._started=true;root._out=JSON.stringify(replyPayload);root.finish();
+   assert.ok(root.entries.every(r=>r.code===null && r.nextCode===null));
+   assert.equal(root.copyEvents[0][3],owner);
+   return root.copyEvents[0].slice(0,3);
+ };
+ const good={ok:true,entries:[],error:null,copy:{id:row.id,usedNext:false,clearAfter:20}};
+ assert.deepEqual(ownerResult(good),[row.id,true,false]);
+ assert.deepEqual(ownerResult({...good,entries:[row]}),[row.id,false,false]);
+ assert.deepEqual(ownerResult({...good,copy:{...good.copy,id:"fixture-B"}}),[row.id,false,false]);
+});
+
+test('a deliberate reveal can never be published by an earlier list-only reply',()=>{
+ const {root}=service();
+ const owner=root.owners[0];
+ reply(root,'codes',{args:['--private']});
+ root.revealOwner=owner;root.revealId=row.id;root.revealUntil=Date.now()+30000;
+ root.finish();
+ assert.equal(root.entries[0].code,null);
+});
+
+test('closing the copying panel invalidates its queued copy and acknowledgement even with a second panel',()=>{
+ const {root,process}=service(), other={};
+ const owner=root.owners[0];
+ root.owners.push(other);root.refresh();
+ assert.equal(root.copy(row.id,20,owner),true);
+ root.panelClosed(owner);
+ assert.ok(!root.pending.some(p=>p.kind==='copy'));
+ reply(root,'copy',{owner});
+ process.running=false;
+ root._out=JSON.stringify({ok:true,entries:[],copy:{id:row.id,usedNext:false},error:null});
+ root.finish();
+ assert.deepEqual(root.copyEvents,[]);
+});
+
+test('another panel cannot start a second copy or receive the first panel’s success',()=>{
+ const {root,process}=service(), a=root.owners[0], b={};
+ root.owners.push(b);
+ assert.equal(root.copy(row.id,20,a),true);
+ assert.equal(root.copy(row.id,20,b),false);
+ process.running=false;root._started=true;
+ root._out=JSON.stringify({ok:true,entries:[],error:null,copy:{id:row.id,usedNext:false,clearAfter:20}});
+ root.finish();
+ assert.deepEqual(root.copyEvents,[[row.id,true,false,a]]);
 });

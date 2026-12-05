@@ -29,8 +29,6 @@ Item {
   property var prefs: Model.normalizePrefs({})
   property bool prefsLoaded: false
   property string prefsError: ""
-  readonly property bool privacy: forcePrivate || !prefsLoaded || prefs.privacy !== false
-  property bool forcePrivate: false
   property string sessionState: demoMode ? "unlocked" : "unknown"
   property bool paused: !demoMode
   property string pauseReason: "session"
@@ -51,12 +49,12 @@ Item {
   property bool _timedOut: false
   property bool _oversized: false
   property bool _started: false
-  signal copyFinished(string accountId, bool success, bool usedNext)
+  signal copyFinished(string accountId, bool success, bool usedNext, var owner)
   signal diagnosticsFinished(bool success)
 
   function modeArgs(args) { return demoMode ? args.concat(["--demo"]) : args }
-  function request(args, kind, input, accountId) {
-    var call = { args: args, kind: kind, input: input || "", accountId: accountId || "",
+  function request(args, kind, input, accountId, owner) {
+    var call = { args: args, kind: kind, input: input || "", accountId: accountId || "", owner: owner || null,
                  generation: generation, serial: requestSerial, prefsRevision: prefsRevision, prefsEpoch: prefsEpoch }
     // One pending request per kind; user actions precede background probes.
     pending = pending.filter(p => p.kind !== kind)
@@ -77,6 +75,7 @@ Item {
     if ((next.kind === "codes" || next.kind === "copy") && (paused || sessionState !== "unlocked" || next.generation !== generation || owners.length === 0)) {
       dispatch(); return
     }
+    if (next.kind === "copy" && owners.indexOf(next.owner) < 0) { dispatch(); return }
     current = next
     _out = ""; _timedOut = false; _oversized = false; _started = false
     refreshing = next.kind === "codes"
@@ -102,7 +101,12 @@ Item {
     refreshing = false
     var fresh = call.generation === generation
     if (call.kind === "codes" && fresh && call.serial === requestSerial && owners.length > 0) {
-      entries = reply.ok ? (privacy ? Model.hiddenEntries(reply.entries, revealId) : reply.entries) : []
+      // Both the request and the still-active owner must authorize the same
+      // single reveal. A normal or late list cannot publish OTPs.
+      var revealArg = call.args.indexOf("--reveal")
+      var allowedReveal = revealArg >= 0 && call.args[revealArg + 1] === revealId &&
+        revealOwner && owners.indexOf(revealOwner) >= 0 ? revealId : ""
+      entries = reply.ok ? Model.hiddenEntries(reply.entries, allowedReveal) : []
       ok = reply.ok === true
       error = reply.error || null
       updatedAt = String(reply.updatedAt || "")
@@ -112,7 +116,7 @@ Item {
       if (ok) {
         sourceRevision = reply.sourceRevision || ""
         lastReadAt = updatedAt
-        if (Model.findIndexById(entries, revealId) < 0) { revealId = ""; revealOwner = null }
+        if (revealId && Model.findIndexById(entries, revealId) < 0) { revealId = ""; revealOwner = null; revealUntil = 0 }
       }
     } else if (call.kind === "probe" && fresh && owners.length) {
       refreshState = reply.ok ? "idle" : "error"
@@ -127,7 +131,7 @@ Item {
       if (!ok) {
         generation++
         requestSerial++
-        revealId = ""
+        revealId = ""; revealOwner = null; revealUntil = 0
         entries = Model.hiddenEntries(entries, "")
       } else if (owners.length && (!wasOk || previousMtime !== vaultMtime || reply.sourceRevision !== sourceRevision)) refresh(false, true)
     } else if ((call.kind === "prefs-get" || call.kind === "prefs-set") && call.prefsEpoch === prefsEpoch) {
@@ -141,9 +145,11 @@ Item {
       }
     } else if (call.kind === "diagnostics") {
       diagnosticsFinished(reply.ok === true && reply.diagnosticsExported === true)
-    } else if (call.kind === "copy" && fresh && !paused) {
-      copyFinished(call.accountId, reply.ok === true, !!(reply.copy && reply.copy.usedNext))
-      if (reply.ok && fresh) editPrefs("recent", call.accountId)
+    } else if (call.kind === "copy" && fresh && !paused && owners.indexOf(call.owner) >= 0) {
+      var copied = reply.ok === true && reply.entries.length === 0 && !!reply.copy &&
+        reply.copy.id === call.accountId && typeof reply.copy.usedNext === "boolean"
+      copyFinished(call.accountId, copied, copied && reply.copy.usedNext, call.owner)
+      if (copied) editPrefs("recent", call.accountId)
     }
     if (paused) refreshState = "paused"
     Qt.callLater(dispatch)
@@ -157,10 +163,11 @@ Item {
     owners = owners.filter(o => o !== owner)
     if (owners.length === 0) forget()
     else if (revealOwner === owner) {
-      revealOwner = null
-      revealId = ""
-      entries = Model.hiddenEntries(entries, "")
+      hideReveal()
       refresh()
+    } else {
+      pending = pending.filter(p => p.kind !== "copy" || p.owner !== owner)
+      if (current && current.kind === "copy" && current.owner === owner) listProcess.running = false
     }
   }
   function forget() {
@@ -186,7 +193,6 @@ Item {
     if (sessionState !== "unlocked") return
     paused = false
     pauseReason = ""
-    forcePrivate = true
     refreshState = "idle"
     refresh()
   }
@@ -214,20 +220,25 @@ Item {
   }
   function reveal(accountId, owner) {
     tick()
-    if (paused || sessionState !== "unlocked") return
-    revealOwner = owner || null
-    revealId = String(accountId || "")
-    revealUntil = revealId ? Date.now() + 30000 : 0
-    entries = Model.hiddenEntries(entries, revealId)
+    if (!Model.validId(accountId) || !owner || owners.indexOf(owner) < 0 ||
+        paused || sessionState !== "unlocked") return false
+    // Clear the previous lease first, including if the same account moves
+    // between two popup owners. Nothing old is shown under a new lease.
+    if (revealId) hideReveal()
+    revealOwner = owner
+    revealId = accountId
+    revealUntil = Date.now() + 30000
     refresh()
+    return true
   }
   function refresh(allowPrompt, background) {
     if (!owners.length || paused || sessionState !== "unlocked") return
     if (background && ((current && current.kind === "codes") || pending.some(p => p.kind === "codes"))) return
     refreshDueAt = 0
     requestSerial++
-    var args = privacy ? ["--private"] : []
-    if (privacy && revealId) args = args.concat(["--reveal", revealId])
+    var args = ["--private"]
+    if (revealId && revealOwner && owners.indexOf(revealOwner) >= 0)
+      args = args.concat(["--reveal", revealId])
     if (allowPrompt === true) args.push("--allow-prompt")
     request(modeArgs(args), "codes", "", "")
   }
@@ -241,20 +252,22 @@ Item {
   function runScheduledRefresh() {
     if (refreshDueAt && Date.now() >= refreshDueAt) refresh(false, true)
   }
-  function copy(accountId, clearAfter) {
+  function copy(accountId, clearAfter, owner) {
     tick()
-    if (!accountId || !owners.length || paused || sessionState !== "unlocked") return
-    request(modeArgs(["--copy", String(accountId), "--clear-after", String(clearAfter)]), "copy", "", accountId)
+    if (!Model.validId(accountId) || !owner || owners.indexOf(owner) < 0 ||
+        paused || sessionState !== "unlocked") return false
+    if ((current && current.kind === "copy") || pending.some(p => p.kind === "copy")) return false
+    if (revealId) hideReveal()
+    // The helper computes and writes the code directly to its timed owner.
+    // Neither this request nor its permitted acknowledgement contains digits.
+    request(modeArgs(["--copy", accountId, "--clear-after", String(clearAfter)]), "copy", "", accountId, owner)
+    return true
   }
   function editPrefs(operation, value) {
     // Never overwrite unread preferences after a failed initial read.
     if (!prefsLoaded) return
     var next = Model.updatePrefs(prefs, operation, value)
     prefsRevision++
-    if (operation === "privacy") {
-      forcePrivate = false
-      hideReveal()
-    }
     prefs = next
     if (!demoMode) request(["--prefs-set"], "prefs-set", JSON.stringify(next), "")
     if (owners.length) refresh()

@@ -1,29 +1,25 @@
 # Proton Authenticator for Omarchy
 
-Search and copy Proton Authenticator codes from the Omarchy bar. The plugin
-reads the official app’s local vault; Proton keeps account management and sync.
-It runs locally without a native build step or an additional system daemon.
+> **Version 2.0.0 requires Omarchy 4.6+.** For older
+> Omarchy versions, use the signed [v1.2.2 release](https://github.com/mapski/omarchy.proton.auth.git-plugin/releases/tag/v1.2.2)
+> and run `./install.sh` from the verified tag checkout for a non-Git
+> installation. A detached checkout alone does not prevent Omarchy's updater
+> from fast-forwarding to the upstream branch. The installer leaves an
+> existing Git-managed installation alone. Use `./install.sh --force` from
+> that v1.2.2 checkout only if you intend to replace an existing Git-managed
+> install with the pinned file-copy install. The installer backs up the previous folder.
 
-**1.2.2** fixes clipped bottom cards in both densities,
-restores a short code-change fade that respects reduced motion, and protects
-new visibility choices from late preference replies. It also fixes `--no-enable`
-staging so an active legacy installation stays enabled.
-
-The 1.2 series also ensures newly committed local
-accounts refresh even when every code is hidden. This update also adds safe
-Unicode labels, timed reveals, Pause & hide, density and sort controls, and
-local diagnostics export. Python remains the helper; Rust migration is deferred.
+Copy 2FA codes from the Omarchy bar without showing them. Keep the official
+Proton Authenticator app for sign-in, account management, and sync. The
+plugin reads its local vault without a native build step or background daemon.
 
 Independent community plugin by mapski. Not affiliated with or endorsed by
 Proton AG. Review screenshots use public synthetic accounts only. No real account or code is shown.
 
-![Comfortable panel with complete account cards and footer — synthetic demo accounts](docs/preview-1.2.2-comfortable.png)
+![Compact Frosted panel after copying a demo code, with every code still masked](docs/preview-2.0.0-compact.png)
 
-[Compact preview](docs/preview-1.2.2-compact.png) · [Full-size comfortable preview](docs/preview-1.2.2-comfortable.png)
-
-Both previews show the same three demo accounts with every card and the footer
-fully visible. Larger account lists scroll inside the panel; its initial height ends after a
-complete card whenever the output has room for one.
+This Compact Frosted preview shows three synthetic accounts after a copy. No OTP
+digits reach the panel unless you explicitly choose Reveal.
 
 ## Install and update
 
@@ -50,13 +46,18 @@ release. Follow the [update verification request](https://github.com/omacom/omar
 and check the exact verified snapshot on the
 [marketplace listing](https://plugins.omarchy.org/plugin.html?id=io.github.mapski.proton-authenticator).
 
-Requirements for the 1.2 series: Omarchy **4.5 or newer** with the Quattro plugin API, the official desktop app,
+Requirements for 2.x: Omarchy **4.6 or newer** with the Quattro plugin API, the official desktop app,
 Secret Service (`libsecret`, normally gnome-keyring), system Python 3 with
 `cryptography`, and `wl-clipboard` with `--sensitive` support (2.3 or newer).
 The helper uses `/usr/bin/python3 -E -s`: user-site packages and Python environment
 overrides do not replace its dependencies. `pyotp` is no longer required.
 The standard-library HMAC implementation is covered by literal RFC 4226/6238
 vectors and Steam fixtures.
+
+If the vault is empty or hasn’t been set up, the panel offers **Open Proton**,
+**Setup help**, or **Retry** as appropriate. **Unlock and retry** explicitly
+allows the system keyring to prompt. Regular **Retry** does not. The panel
+never asks for Proton credentials or installs packages.
 
 ## Usage
 
@@ -78,11 +79,12 @@ The plugin does not replace existing keybindings automatically.
 | Action | Control |
 |---|---|
 | Search | Start typing; search is focused on open, with fuzzy issuer/account matching |
-| Select and reveal | Arrow keys, Ctrl+J/K, or click a hidden row |
-| Copy | Enter or click an already revealed row |
+| Select | Arrow keys or Ctrl+J/K without revealing a code |
+| Copy without revealing | Enter or click a row |
 | Move five rows | PgUp / PgDn |
 | Pin or unpin | Ctrl+P or right-click a row; a star marks a pin |
-| Hide/show codes | Ctrl+H or the Hidden/Visible label |
+| Reveal one code | Ctrl+Shift+R or Reveal in the header |
+| Hide a revealed code | Ctrl+H or Hide in the header |
 | Clear search / close | Esc clears a nonempty search; another Esc closes |
 | Focus controls | Tab / Shift+Tab |
 | Next / previous bar panel | Ctrl+Tab / Ctrl+Shift+Tab |
@@ -91,16 +93,18 @@ The plugin does not replace existing keybindings automatically.
 | Pause / resume | Pause & hide / Resume in the toolbar |
 | Order / density | Recommended → Alphabetical → Vault order; Comfortable / Compact |
 | Diagnostics | ⓘ exports a safe local report |
-| Unlock / retry | Click the error hint; Enter when there is no selectable row |
+| Retry without prompting | Retry, or Enter on an error with an empty search |
+| Allow a keyring prompt | Activate the Unlock and retry button |
 | Retry preferences | Click the footer’s preference error |
 
-Codes are hidden by default. In private mode selecting a row reveals its code;
-copying takes a second action. Reveal permission belongs to that panel and is
-cleared after **30 seconds**, on close, Pause, or a detected locked/unknown session.
-Background refresh does not renew a reveal. Privacy, density, sort mode, pinned
-IDs and the last five copied IDs are remembered locally. Normal close/reopen
-preserves your Visible/Hidden choice. Lock, suspend, an unavailable session
-observer or explicit Pause still resume privately. Public lock-state polling
+Copy-only is the default and cannot be switched into an always-visible list.
+Ordinary search, selection and copy do not send OTP digits to the panel.
+Choose **Reveal** to show only the selected account for manual entry. That
+permission belongs to the current panel and expires after **30 seconds** or
+when moving selection, searching, copying, closing, pausing, or detecting a
+locked/unknown session. Background refresh does not extend it. A saved Visible
+choice from v1.2.2 is ignored. Pins, recents, density, and sorting are retained.
+Public lock-state polling
 continues while the plugin service is loaded, including while its panel is
 closed; vault list reads and WAL probes remain limited to open panels.
 Recent ordering is frozen while a panel is open. Current-code changes use a
@@ -135,11 +139,23 @@ omarchy bar set io.github.mapski.proton-authenticator demoMode true --json
 | `clipboardClearSec` | 20 | 5–120 seconds; legacy 0 no longer disables expiry |
 | `closeOnCopy` | true | Close after successful copy feedback |
 | `demoMode` | false | Fake public test accounts; never reads the vault/keyring or saves demo preferences |
+| `panelSurface` | Follow theme | Follow theme, Frosted or Solid |
+
+Set **Panel surface** with Omarchy’s widget configuration command:
+
+```sh
+omarchy bar set io.github.mapski.proton-authenticator panelSurface 'Frosted'
+```
+
+Follow theme adds a restrained tint when the native bar is clear or glassy.
+Frosted keeps that tint even on an opaque bar, and Solid removes it. This
+styles the panel locally, not through compositor blur. The content stays
+opaque even if the desktop theme uses translucent popups.
 
 Countdowns tick locally. Helper refreshes occur at code boundaries, account
 selection and detected vault changes; the old `refreshIntervalSec` setting is
 retired, as is the misleading `staleHours` hint. Health checks run periodically
-without unlocking the keyring. Old preferences retain privacy/pins/recents and
+without unlocking the keyring. Old preferences retain pins/recents and
 default to Comfortable density and Recommended order.
 
 ## Security properties and limits
@@ -160,7 +176,7 @@ for the threat model and reporting guidance.
 - **Bounded helper boundary.** Size/count limits, deadlines, validated IDs,
   fixed child arguments, capped output and plain-text labels. The shell gets
   labels and only deliberately exposed codes, never seeds or decrypted objects.
-  Late list and copy replies are invalidated when panels close, pause, or privacy changes.
+  Late list and copy replies are invalidated when panels close, pause, or a reveal is cancelled.
   Labels accept up to 256 Unicode scalars without splitting emoji; the 1MiB
   output and 1000-entry limits still apply.
 - **Privacy without an unlocking surprise.** Ordinary reads do not request

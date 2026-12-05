@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.mapski.proton-authenticator",
   "name": "Proton Authenticator",
-  "version": "1.2.2",
+  "version": "2.0.0",
   "author": "MP",
   "license": "MIT",
-  "description": "Local Proton Authenticator codes with WAL-aware refresh, Unicode labels, timed reveals, native density and sort controls, and sensitive copying. No native build or runtime network requests.",
+  "description": "Copy 2FA codes without showing them. Keep the official Proton Authenticator app for sign-in and sync. For Omarchy 4.6+.",
   "kinds": [
     "service",
     "bar-widget"
@@ -16,7 +16,7 @@
   },
   "barWidget": {
     "displayName": "Proton Authenticator",
-    "description": "Show, search and copy TOTP codes from Proton Authenticator without opening the app window.",
+    "description": "Search and copy Proton Authenticator codes without showing them. Reveal one code only when you need it.",
     "category": "Security",
     "aliases": [
       "protonauth",
@@ -31,7 +31,8 @@
     "defaults": {
       "clipboardClearSec": 20,
       "demoMode": false,
-      "closeOnCopy": true
+      "closeOnCopy": true,
+      "panelSurface": "Follow theme"
     },
     "schema": [
       {
@@ -54,6 +55,14 @@
         "type": "boolean",
         "label": "Close after copying",
         "defaultValue": true
+      },
+      {
+        "key": "panelSurface",
+        "type": "enum",
+        "label": "Panel surface",
+        "options": ["Follow theme", "Frosted", "Solid"],
+        "defaultValue": "Follow theme",
+        "description": "Choose the panel tint. Account text and codes keep an opaque backing."
       }
     ]
   }

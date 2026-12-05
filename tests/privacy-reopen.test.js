@@ -4,7 +4,7 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const {spawnSync} = require('node:child_process');
 
-test('QML close/reopen remembers privacy while lock, failure and resume still hide', {
+test('QML close/reopen stays copy-only despite legacy Visible, lock, failure and resume', {
   skip: process.env.PROTONAUTH_QML_TEST !== '1',
 }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'protonauth-privacy-'));
@@ -27,10 +27,10 @@ with (p/'calls').open('a') as f: f.write(json.dumps({'kind':kind,'at':time.time(
 prefs=p/'prefs.json'
 if '--prefs-set' in args: prefs.write_text(sys.stdin.read())
 result={'ok':True,'entries':[],'error':None,'sourceRevision':'0'*64}
-if kind=='prefs': result['prefs']=json.loads(prefs.read_text()) if prefs.exists() else {'privacy':True}
+if kind=='prefs': result['prefs']=json.loads(prefs.read_text()) if prefs.exists() else {'privacy':False,'pinned':['fixture-A']}
 if kind=='list':
  row={'id':'fixture-A','issuer':'Fixture','account':'test@example.invalid','kind':'totp','code':'123456','nextCode':'654321','remaining':24,'period':30,'digits':6}
- if '--private' in args:
+ if '--private' in args and '--reveal' not in args:
   for key in ['kind','code','nextCode','remaining','period','digits']: row[key]=None
  result['entries']=[row]
 print(json.dumps(result))
@@ -53,46 +53,40 @@ ShellRoot {
    if (!ok) { console.log("PRIVACY_FAIL " + message); Qt.quit() }
    return ok
  }
+ function hidden() { return svc.entries.length===1 && svc.entries[0].code===null && !svc.revealId }
  Timer { interval:100; running:true; repeat:true; onTriggered: {
    if (!svc.prefsLoaded || svc.current || svc.pending.length || setLock.running) return
-   if (phase===0 && !svc.paused) { svc.editPrefs("privacy", false); phase++ }
-   else if (phase===1) {
-     if (!check(!svc.privacy,"Visible selected")) return
-     if (!check(svc.entries.length===1 && svc.entries[0].code==="123456","synthetic account visible before close")) return
+   if (phase===0 && !svc.paused && svc.entries.length) {
+     if (!check(hidden() && svc.prefs.pinned[0]==="fixture-A","legacy Visible is ignored without losing pins")) return
+     svc.reveal("fixture-A",owner); phase++
+   } else if (phase===1) {
+     if (!check(svc.entries[0].code==="123456","explicit test reveal arrived")) return
      svc.panelClosed(owner); closedAt=Date.now(); phase++
    } else if (phase===2 && Date.now()-closedAt>4200) {
-     if (!check(!svc.privacy,"Visible retained during ordinary close")) return
-     if (!check(svc.entries.length===0,"closing clears entries")) return
+     if (!check(svc.entries.length===0 && !svc.revealId,"closing clears details and reveal")) return
      console.log("PRIVACY_CLOSED "+JSON.stringify({from:closedAt,to:Date.now()})); svc.panelOpened(owner,{}); phase++
    } else if (phase===3) {
-     if (!check(!svc.paused && !svc.privacy,"Visible retained on reopen")) return
-     if (!check(svc.entries.length===1 && svc.entries[0].code==="123456","reopen performs a fresh visible read")) return
-     svc.editPrefs("privacy",true); phase++
-   } else if (phase===4) { svc.panelClosed(owner); closedAt=Date.now(); phase++ }
-   else if (phase===5 && Date.now()-closedAt>4200) {
-     console.log("PRIVACY_CLOSED "+JSON.stringify({from:closedAt,to:Date.now()})); svc.panelOpened(owner,{}); phase++
-   }
-   else if (phase===6) {
-     if (!check(svc.privacy,"Hidden retained on reopen")) return
-     svc.editPrefs("privacy",false); phase++
-   } else if (phase===7) { svc.panelClosed(owner); lockReply("true\\n"); phase++ }
-   else if (phase===8 && svc.sessionState==="locked") {
+     if (!check(hidden(),"ordinary reopen never restores a code")) return
+     svc.panelClosed(owner); closedAt=Date.now(); phase++
+   } else if (phase===4 && Date.now()-closedAt>4200) {
+     console.log("PRIVACY_CLOSED "+JSON.stringify({from:closedAt,to:Date.now()})); lockReply("true\n"); phase++
+   } else if (phase===5 && svc.sessionState==="locked") {
      if (!check(svc.paused && svc.entries.length===0,"closed lock invalidates state")) return
-     lockReply("false\\n"); phase++
-   } else if (phase===9 && svc.sessionState==="unlocked" && !svc.paused) {
+     lockReply("false\n"); phase++
+   } else if (phase===6 && svc.sessionState==="unlocked" && !svc.paused) {
      svc.panelOpened(owner,{}); phase++
-   } else if (phase===10) {
-     if (!check(svc.privacy,"lock resume overrides saved Visible")) return
-     svc.editPrefs("privacy",false); phase++
-   } else if (phase===11) { svc.panelClosed(owner); lockReply("unavailable\\n"); phase++ }
-   else if (phase===12 && svc.sessionState==="unknown") { lockReply("false\\n"); phase++ }
-   else if (phase===13 && svc.sessionState==="unlocked" && !svc.paused) {
-     if (!check(svc.privacy,"failed observer recovery remains private")) return
-     svc.panelOpened(owner,{}); svc.editPrefs("privacy",false); phase++
-   } else if (phase===14) {
+   } else if (phase===7) {
+     if (!check(hidden(),"lock resume remains copy-only")) return
+     svc.reveal("fixture-A",owner); phase++
+   } else if (phase===8) {
+     lockReply("unavailable\n"); phase++
+   } else if (phase===9 && svc.sessionState==="unknown") {
+     if (!check(svc.paused && !svc.revealId && svc.entries.length===0,"failed observer clears active reveal")) return
+     lockReply("false\n"); phase++
+   } else if (phase===10 && svc.sessionState==="unlocked" && !svc.paused) {
+     if (!check(hidden(),"failed observer recovery stays copy-only")) return
      svc.panelClosed(owner); svc.lastTickMs=Date.now()-10000; svc.tick(); phase++
-   } else if (phase===15 && svc.sessionState==="unlocked" && !svc.paused) {
-     if (!check(svc.privacy,"closed suspend gap resumes private")) return
+   } else if (phase===11 && svc.sessionState==="unlocked" && !svc.paused) {
      console.log("PRIVACY_PASS"); Qt.quit()
    }
  } }

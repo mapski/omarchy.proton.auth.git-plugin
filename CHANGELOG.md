@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-04
+
+- Require Omarchy 4.6+ for the 2.x series. Keep the signed v1.2.2 release as the pin for earlier systems.
+- Copy without displaying the OTP on Enter or click. A separate, time-limited Reveal action shows only the selected account. Ignore the 1.x Visible preference while keeping pins, recents, sorting and density.
+- Guide first-run setup and vault recovery from the panel with Open Proton, Setup help, and Retry. A keyring prompt is only allowed by the explicit Unlock and retry action.
+- Use the native popup palette, adaptive bar icon, and Follow theme, Frosted, and Solid surfaces with an opaque content backing.
+- Replace the gallery preview with a Frosted capture of a successful synthetic copy, with every code masked.
+- Validate rendered behavior against official Omarchy 4.6.0.
+
 ## [1.2.2] - 2026-12-01
 
 - Size the account viewport to complete measured cards within the host height limit, avoiding a chopped bottom code when opening either density. Preserve native scrolling and keyboard access to the final account.

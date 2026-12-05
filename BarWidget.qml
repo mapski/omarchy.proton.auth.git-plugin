@@ -18,7 +18,7 @@ BarWidget {
     ? panelLoader.item.popoutSwitchClosing === true
     : false
 
-  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color foreground: bar ? bar.barForeground : Commons.Color.foreground
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property bool healthy: panelLoader.item ? panelLoader.item.healthy === true : false
 
