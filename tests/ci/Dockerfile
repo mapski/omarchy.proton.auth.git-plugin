@@ -1,6 +1,6 @@
 # Disposable fixture only. Advance the date/digest together after a reviewed
 # dependency update; never freeze these versions on users' rolling desktops.
-FROM archlinux:base-devel@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91
+FROM archlinux:base-devel@sha256:25f10772416c8021a1a6bbdc2598c76b71645cc405335b52c02d13bdf37059a3
 RUN printf 'Server = https://archive.archlinux.org/repos/2026/11/28/$repo/os/$arch\n' > /etc/pacman.d/mirrorlist \
  && pacman -Syyu --noconfirm --needed quickshell qt6-declarative qt6-svg qt6-multimedia qt6-5compat qt6-imageformats python-cryptography nodejs jq git sway mesa ttf-dejavu ttf-jetbrains-mono-nerd dbus libsecret wl-clipboard \
  && pacman -Scc --noconfirm
